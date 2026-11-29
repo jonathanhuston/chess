@@ -3,11 +3,15 @@
 #	gcon run tests/brain_test.icn
 #
 # The reference positions were searched with the brain as it stood before it
-# was made faster (commit 4d8f557): every legal move scored on its own, four
-# plies deep. A correct faster search must arrive at the same score, and
-# must choose one of the moves that earned it. That search took 773 seconds
-# of CPU time for the twelve positions; the time printed at the end is the
-# figure to compare.
+# was made faster (commit 4d8f557): every legal move scored on its own, with
+# a full evaluation at every leaf. A correct faster search must arrive at
+# the same score, and must choose one of the moves that earned it.
+#
+# The four-ply figures come from that brain on the engine of the time, and
+# took 773 seconds of CPU time for the twelve positions. The five-ply
+# figures come from the same plain search run on today's engine, after it
+# had reproduced every four-ply score. The times printed are the brain's
+# benchmark.
 #
 # The exit status is 1 if anything failed.
 
@@ -77,53 +81,61 @@ end
 
 
 procedure main ();
-	local positions, row, st, choice, name, started, spent, total, tried, agreed, n;
+	local positions, row, st, choice, name, started, spent, totals, tried, agreed, n, usual, mover;
 
 	initializeconstants ();
 	initializebrain ();
 	passcount := failcount := 0;
 
-	# name, position, the old brain's best score, the moves that earned it
+	check ("the brain searches five plies ahead",
+		create searchdepth = 5);
+
+	# name, position, then the plain search's best score and the moves that
+	# earned it: four plies deep, and five plies deep
 	positions := [
 		["start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
-			0, "b1c3 g1f3"],
+			0, "b1c3 g1f3", 70, "e2e4"],
 		["italian", "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq -",
-			-70, "c4b5"],
+			-70, "c4b5", 130, "b1c3"],
 		["italian, Black", "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq -",
-			-110, "g8f6"],
+			-110, "g8f6", 140, "d8f6"],
 		["kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -",
-			50, "e2a6"],
+			50, "e2a6", 315, "d5e6"],
 		["tactical", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -",
-			275, "d7c8"],
+			275, "d7c8", 565, "d7c8"],
 		["middlegame", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - -",
-			-110, "c3d5"],
+			-110, "c3d5", 155, "c3d5"],
 		["endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -",
-			10, "b4f4"],
+			10, "b4f4", 110, "b4f4"],
 		["in check", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -",
-			-615, "g1h1"],
+			-615, "g1h1", -250, "c4c5"],
 		["en passant", "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6",
-			15, "b1c3"],
+			15, "b1c3", 175, "g1f3"],
 		["mate in 1", "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - -",
-			100002, "d1d8"],
+			100002, "d1d8", 100003, "d1d8"],
 		["mate in 2", "kbK5/pp6/1P6/8/8/8/8/R7 w - -",
-			100000, "a1a6"],
+			100000, "a1a6", 100001, "a1a6"],
 		["pawn ending", "8/8/8/4k3/8/4K3/4P3/8 w - -",
-			100, "e3d2 e3f2"]
+			100, "e3d2 e3f2", 130, "e3f2"]
 	];
 
-	# --- the search finds the old brain's score, by one of its best moves ---
+	# --- the search finds the plain search's score, by one of its best moves ---
 
-	total := 0;
-	every row := !positions do {
-		st := loadfen (row [2]);
-		started := &time;
-		choice := choosemove (st [1], st [2], st [3], st [4]);
-		spent := &time - started;
-		total +:= spent;
-		name := movename (choice [1], choice [2]);
-		check (left (row [1], 15) || right (spent, 6) || " ms  " || name || "  score " || choice [3],
-			create (choice [3] = row [3] & find (name, row [4])));
-	};
+	usual := searchdepth;
+	totals := table (0);
+	every searchdepth := 4 | 5 do
+		every row := !positions do {
+			st := loadfen (row [2]);
+			started := &time;
+			choice := choosemove (st [1], st [2], st [3], st [4]);
+			spent := &time - started;
+			totals [searchdepth] +:= spent;
+			name := movename (choice [1], choice [2]);
+			check (searchdepth || " plies  " || left (row [1], 15) || right (spent, 6) || " ms  " ||
+				name || "  score " || choice [3],
+				create (choice [3] = row [2 * searchdepth - 5] & find (name, row [2 * searchdepth - 4])));
+		};
+	searchdepth := usual;
 
 	# --- choosing a move leaves the position alone; getcomputermove plays it ---
 
@@ -132,11 +144,14 @@ procedure main ();
 	check ("choosemove does not move anything",
 		create ((st [1] [e] [2]).squarepiece = bishop & *st [2] [pawn] [black] = 8 &
 			st [3].cancastle [white] = a + h));
+	name := movename (choice [1], choice [2]);
+	mover := st [1] [choice [1].file] [choice [1].rank];
 	getcomputermove (st [1], st [2], st [3], st [4]);
 	check ("getcomputermove plays the chosen move and records it",
-		create (movename (st [3].origin, st [3].dest) == "e2a6" &
-			(st [1] [a] [6]).squarecolor = white & (st [1] [a] [6]).squarepiece = bishop &
-			(st [1] [e] [2]).squarecolor = empty & *st [2] [bishop] [black] = 1));
+		create (movename (st [3].origin, st [3].dest) == name &
+			st [1] [choice [2].file] [choice [2].rank] === mover |
+				(st [1] [choice [2].file] [choice [2].rank]).squarecolor = white &
+			(st [1] [choice [1].file] [choice [1].rank]).squarecolor = empty));
 
 	# --- scoring a move without making it ---
 
@@ -150,7 +165,9 @@ procedure main ();
 		create tried > 300);
 
 	write ();
-	write (passcount, " passed, ", failcount, " failed; the twelve searches took ",
-		total / 1000.0, " seconds of CPU time (773 before)");
+	write (passcount, " passed, ", failcount, " failed");
+	write ("the twelve searches took ", totals [4] / 1000.0, " seconds of CPU time four plies deep",
+		" (773 before the brain was made faster),");
+	write ("and ", totals [5] / 1000.0, " seconds five plies deep");
 	if failcount > 0 then exit (1);
 end

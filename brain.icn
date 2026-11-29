@@ -2,7 +2,7 @@ global pst, material, squarevalue, searchdepth, infinity
 
 
 procedure initializebrain ();
-	searchdepth := 4;
+	searchdepth := 5;
 
 	# Wider than any score, mate scores included, so that the search
 	# window never cuts a mate short.
@@ -282,7 +282,7 @@ end
 procedure choosemove (board, pieces, flags, color);
 	local movelist, best, bestmove, entry, state, value, score, delta;
 
-	initial initializebrain ();
+	initial if /squarevalue then initializebrain ();
 
 	score := evaluate (board, pieces, flags, color);
 	movelist := orderedmoves (board, pieces, flags, color,

@@ -3,7 +3,7 @@
 # reference positions.
 # Needs gcon and python3 on the PATH; can be started from any directory.
 #
-#	tests/run.sh		quick (about 15 seconds)
+#	tests/run.sh		quick (about 30 seconds)
 #	tests/run.sh full	deeper perft (a few seconds more)
 #
 # The exit status is 0 only if everything passed.

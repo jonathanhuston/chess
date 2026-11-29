@@ -22,21 +22,23 @@ chess.icn and chessless.icn are a few lines each: they link engine.icn and one b
 ## Tests
 
 ```bash
-tests/run.sh         # rule tests, render test, quick perft: about 20 seconds
-tests/run.sh full    # the same with deeper perft, minutes
+tests/run.sh         # rule tests, brain tests, render test, quick perft: about 15 seconds
+tests/run.sh full    # the same with deeper perft, a few seconds more
 gcon run tests/soak.icn [games]    # random games, checks board and piece sets agree
 ```
 
 - **tests/rules_test.icn** — castling, en passant, capture and promotion-entry rules, one PASS/FAIL line each. Run it through `tests/run.sh`: its last test reads a move from standard input.
+- **tests/brain_test.icn** — twelve positions with the score and best moves found by the brain before it was made faster (a plain four-ply search of every move). The search must reach the same score by one of those moves. Also checks `movedelta` against a full evaluation, and prints the search time, which is the brain's benchmark (773 seconds before, under 2 now).
 - **tests/perft.icn** — counts legal move sequences from six reference positions and compares them with published figures; also prints CPU time, so it doubles as a move-generation benchmark. `gcon run tests/perft.icn "FEN" depth` counts any position.
-- **tests/soak.icn** — plays random legal games and stops if the board array and the piece sets ever disagree.
+- **tests/soak.icn** — plays random legal games and stops if the board array and the piece sets ever disagree, or if `king` and `legalmode` generation give different moves for any piece.
+- **tests/fen.icn** — `loadfen`, shared by the tests (`link "tests/fen"`).
 - **tests/render_test.py** — runs tests/slowbrain.icn (the program with a brain that computes for three seconds) on a pseudo-terminal and checks that the board and move line are on screen before the computer starts thinking, and that a dot is added each second until the reply. Needs python3.
 
 Gcon holds terminal output until the program next reads input or exits, so anything that must be visible during a long computation needs `flush (&output)` first; engine.icn does this in `startthinking` before each `getcomputermove`.
 
 **Thinking indicator.** The game loops wrap `getcomputermove` in `startthinking ()` / `stopthinking ()`, and a brain calls `thinking ()` often while it searches (brain.icn does so at every `negamax` node). `thinking` writes a dot for each second of processor time, so a move line reads `1. e2e4 ...... b8c6`; a move found in under a second shows no dots. Any new search loop must keep calling `thinking ()`, or the dots stop.
 
-Run `tests/run.sh` after any change to engine.icn. Link commands are resolved from the current directory, so run the tests from the repository root (the script does this itself).
+Run `tests/run.sh` after any change to engine.icn or brain.icn. A change to the search that is meant to keep its choices must leave tests/brain_test.icn passing unchanged; a change that is meant to alter them (deeper search, new evaluation) needs new reference values there. Link commands are resolved from the current directory, so run the tests from the repository root (the script does this itself).
 
 Run modes:
 - `./chess` — human plays white vs. computer
@@ -51,10 +53,12 @@ Human moves are entered as coordinate pairs (e.g., `e2e4`). Pawn promotion appen
 - Board representation: 8x8 array of `squarecontent(squarecolor, squarepiece)` records
 - Piece tracking: `pieces` is a list of 6 piece types, each containing sets of `position(file, rank)` for white and black
 - Game state flags: `flagrecord(cancastle, enpassant, draw, promotion, origin, dest, counter)` — castling rights use a bitmask where `a=1`, `h=8`, `a+h=9`
-- Move generation per piece type (`generateking`, `generaterook`, etc.) with legality checking via `testmove` which copies the board, applies the move, and verifies king safety
-- The `check` parameter controls whether move generation validates for check (pass `king` for legal moves, `&null` for attack squares only)
+- Move generation per piece type (`generateking`, `generaterook`, etc.) with legality checking via `testmove`, which tries the move on the board array alone, asks `isattacked` whether the king's square is attacked, and takes the move back. Nothing is copied.
+- `isattacked (board, x, y, bycolor)` looks outward from a square (pawn and knight squares, then each line to the first piece); `ischeck` is that test on the king's square.
+- The `check` parameter of the generators: `&null` gives every square a piece attacks, with no legality test; `king` gives legal moves, testing every one; `safeking` gives legal moves when the caller knows the king is not in check, and then only king moves, pieces leaving a line they share with the king, and en passant captures are tested. `legalmode (board, pieces, flags, color)` returns whichever of `king` and `safeking` applies, and is what a search should pass.
+- Squares (`squarecontent`) and `position` records are never changed in place, only replaced, so copies of a position may share them.
 
-**brain.icn** — AI module using negamax search with alpha-beta pruning at depth 4. Evaluation combines material values (standard centipawn: P=100, N=320, B=330, R=500, Q=900, K=20000) with Michniewski-style piece-square tables for positional knowledge. Move ordering uses MVV-LVA for captures and promotion bonuses. Key procedures: `getcomputermove` (root search), `negamax` (recursive search), `evaluate` (material + PST), `generatemovelist`, `ordermoves`, `allocboard`.
+**brain.icn** — AI module using negamax search with alpha-beta pruning, `searchdepth` (4) plies deep. Evaluation combines material values (standard centipawn: P=100, N=320, B=330, R=500, Q=900, K=20000) with Michniewski-style piece-square tables, merged into `squarevalue [color] [piece] [file] [rank]`. The score is carried down the tree: `movedelta` works out what a move changes without making it, so `evaluate` runs once per search, at the root. The last ply (`lastply`) scores each legal move by its delta and never copies the position; higher up, `copystate` makes a cheap copy that shares squares. Move ordering (`orderedmoves`) is MVV-LVA for captures plus a promotion bonus, with the move's squares as tie-break so the order is always the same. `choosemove` returns `[origin, dest, score]` without touching the position; `getcomputermove` plays it. Among equally scored moves the first in that order is chosen.
 
 **brainless.icn** — Minimal AI module: plays a random legal move.
 

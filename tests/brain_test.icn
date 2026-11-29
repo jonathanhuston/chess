@@ -1,0 +1,156 @@
+# Tests for brain.icn, and its benchmark.
+#
+#	gcon run tests/brain_test.icn
+#
+# The reference positions were searched with the brain as it stood before it
+# was made faster (commit 4d8f557): every legal move scored on its own, four
+# plies deep. A correct faster search must arrive at the same score, and
+# must choose one of the moves that earned it. That search took 773 seconds
+# of CPU time for the twelve positions; the time printed at the end is the
+# figure to compare.
+#
+# The exit status is 1 if anything failed.
+
+link engine
+link brain
+link "tests/fen"
+
+global passcount, failcount
+
+
+procedure check (name, condition);
+	if @condition then {
+		passcount +:= 1;
+		write ("PASS  ", name);
+	} else {
+		failcount +:= 1;
+		write ("FAIL  ", name);
+	};
+	return;
+end
+
+
+procedure movename (origin, dest);
+	return char (ord ("a") + origin.file - 1) || origin.rank ||
+		char (ord ("a") + dest.file - 1) || dest.rank;
+end
+
+
+procedure copyof (st);
+	local b2, p2, f2;
+
+	b2 := list (8);
+	every !b2 := list (8, squarecontent (0, 0));
+	p2 := list (6);
+	every !p2 := [set (), set ()];
+	f2 := flagrecord ();
+	copyboard (st [1], st [2], st [3], b2, p2, f2);
+	return [b2, p2, f2, st [4]];
+end
+
+
+# The score of every position reached from st by one legal move must be the
+# score before it plus what movedelta says the move is worth. Returns the
+# number of moves tried, and fails at the first that disagrees.
+procedure deltasagree (st);
+	local color, before, p, origin, moves, dest, after, tried;
+
+	color := st [4];
+	before := evaluate (st [1], st [2], st [3], color);
+	tried := 0;
+	every p := king to pawn & origin := !sort (st [2] [p] [color]) do {
+		moves := set ();
+		generatemoves (st [1], st [2], st [3], color, origin, moves, king);
+		every dest := !moves do {
+			after := copyof (st);
+			movepiece (after [1], after [2], after [3], color, origin, dest);
+			if evaluate (after [1], after [2], after [3], color) ~=
+				before + movedelta (st [1], color, origin, dest) then {
+					write ("      ", movename (origin, dest), " disagrees");
+					fail;
+			};
+			tried +:= 1;
+		};
+	};
+	return tried;
+end
+
+
+procedure main ();
+	local positions, row, st, choice, name, started, spent, total, tried, agreed, n;
+
+	initializeconstants ();
+	initializebrain ();
+	passcount := failcount := 0;
+
+	# name, position, the old brain's best score, the moves that earned it
+	positions := [
+		["start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+			0, "b1c3 g1f3"],
+		["italian", "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq -",
+			-70, "c4b5"],
+		["italian, Black", "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq -",
+			-110, "g8f6"],
+		["kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -",
+			50, "e2a6"],
+		["tactical", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -",
+			275, "d7c8"],
+		["middlegame", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - -",
+			-110, "c3d5"],
+		["endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -",
+			10, "b4f4"],
+		["in check", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -",
+			-615, "g1h1"],
+		["en passant", "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6",
+			15, "b1c3"],
+		["mate in 1", "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - -",
+			100002, "d1d8"],
+		["mate in 2", "kbK5/pp6/1P6/8/8/8/8/R7 w - -",
+			100000, "a1a6"],
+		["pawn ending", "8/8/8/4k3/8/4K3/4P3/8 w - -",
+			100, "e3d2 e3f2"]
+	];
+
+	# --- the search finds the old brain's score, by one of its best moves ---
+
+	total := 0;
+	every row := !positions do {
+		st := loadfen (row [2]);
+		started := &time;
+		choice := choosemove (st [1], st [2], st [3], st [4]);
+		spent := &time - started;
+		total +:= spent;
+		name := movename (choice [1], choice [2]);
+		check (left (row [1], 15) || right (spent, 6) || " ms  " || name || "  score " || choice [3],
+			create (choice [3] = row [3] & find (name, row [4])));
+	};
+
+	# --- choosing a move leaves the position alone; getcomputermove plays it ---
+
+	st := loadfen (positions [4] [2]);
+	choice := choosemove (st [1], st [2], st [3], st [4]);
+	check ("choosemove does not move anything",
+		create ((st [1] [e] [2]).squarepiece = bishop & *st [2] [pawn] [black] = 8 &
+			st [3].cancastle [white] = a + h));
+	getcomputermove (st [1], st [2], st [3], st [4]);
+	check ("getcomputermove plays the chosen move and records it",
+		create (movename (st [3].origin, st [3].dest) == "e2a6" &
+			(st [1] [a] [6]).squarecolor = white & (st [1] [a] [6]).squarepiece = bishop &
+			(st [1] [e] [2]).squarecolor = empty & *st [2] [bishop] [black] = 1));
+
+	# --- scoring a move without making it ---
+
+	tried := 0;
+	agreed := 1;
+	every row := !positions do
+		if n := deltasagree (loadfen (row [2])) then tried +:= n else agreed := &null;
+	check ("movedelta agrees with a full evaluation after every move of every position",
+		create \agreed);
+	check ("and that covered several hundred moves (" || tried || ")",
+		create tried > 300);
+
+	write ();
+	write (passcount, " passed, ", failcount, " failed; the twelve searches took ",
+		total / 1000.0, " seconds of CPU time (773 before)");
+	if failcount > 0 then exit (1);
+end

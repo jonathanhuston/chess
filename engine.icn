@@ -6,6 +6,8 @@ global king, queen, rook, knight, bishop, pawn
 
 global human, computer
 
+global safeking
+
 global thinkstart, thinkdots
 
 record position (file, rank)
@@ -38,6 +40,11 @@ procedure initializeconstants ();
 
 	human := 1;
 	computer := 2;
+
+	# A value for the check argument of the move generators. Like king, it
+	# asks for legal moves only, and adds that the caller knows the king is
+	# not in check now, which lets most moves through without a test.
+	safeking := 2;
 end
 
 
@@ -284,34 +291,141 @@ procedure movepiece (board, pieces, flags, color, origin, dest);
 end
 
 
-procedure ischeck (board, pieces, flags, color, check);
-	local moves, kingpos;
+# Succeeds if the square (x, y) is attacked by a piece of bycolor. Looks
+# outward from the square: for pawns and knights where they would have to
+# stand, then along each line to the first piece met.
+procedure isattacked (board, x, y, bycolor);
+	local i, j, n, step, dx, dy, dist, sq, piece, pawnrank;
+	static knightsteps, linesteps;
+	initial {
+		knightsteps := [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+		# the first four are rook lines, the last four bishop lines
+		linesteps := [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+	};
 
-	if \check then {		kingpos := ? pieces [king] [color];
-		moves := set ();
-		generateall (board, pieces, flags, othercolor (color), moves, &null);
-		return (issquare (moves, kingpos));
+	# a white pawn attacks up the board, so it would stand one rank below
+	pawnrank := if bycolor = white then y - 1 else y + 1;
+	if 1 <= pawnrank <= 8 then
+		every i := x - 1 | x + 1 do
+			if 1 <= i <= 8 then {
+				sq := board [i] [pawnrank];
+				if sq.squarecolor = bycolor & sq.squarepiece = pawn then return;
+			};
+
+	every step := !knightsteps do {
+		i := x + step [1];
+		j := y + step [2];
+		if 1 <= i <= 8 & 1 <= j <= 8 then {
+			sq := board [i] [j];
+			if sq.squarecolor = bycolor & sq.squarepiece = knight then return;
+		};
+	};
+
+	every n := 1 to 8 do {
+		step := linesteps [n];
+		dx := step [1];
+		dy := step [2];
+		i := x + dx;
+		j := y + dy;
+		dist := 1;
+		while 1 <= i <= 8 & 1 <= j <= 8 do {
+			sq := board [i] [j];
+			if sq.squarecolor ~= empty then {
+				if sq.squarecolor = bycolor then {
+					piece := sq.squarepiece;
+					if piece = queen | (piece = rook & n <= 4) | (piece = bishop & n > 4) |
+						(piece = king & dist = 1) then return;
+				};
+				break;
+			};
+			i +:= dx;
+			j +:= dy;
+			dist +:= 1;
+		};
+	};
+
+	fail;
+end
+
+
+procedure ischeck (board, pieces, flags, color, check);
+	local kingpos;
+
+	if \check then {
+		kingpos := !pieces [king] [color];
+		return isattacked (board, kingpos.file, kingpos.rank, othercolor (color));
 	} else fail;
 end
 
 
+# Adds (x, y) to moves if the piece on origin may go there. Fails if the
+# square is occupied, which is where a rook, bishop or queen must stop.
+# With check set, a move that leaves the mover's king attacked is left out:
+# the move is tried on the board array alone, and then taken back.
 procedure testmove (board, pieces, flags, color, origin, x, y, moves, check);
-	local boardcopy, piecescopy, flagscopy;
+	local target, mover, ox, oy, kingpos, kx, ky, eppawn, rookfrom, rookto, rooksq, safe;
+	static blank;
+	initial blank := squarecontent (0, 0);
 
-	if (board [x] [y]).squarecolor = color then fail;
+	target := board [x] [y];
+	if target.squarecolor = color then fail;
 
-	boardcopy := list (8);
-	every !boardcopy := list (8, squarecontent (0, 0));
-	piecescopy := list (6);
-	every !piecescopy := [set (), set ()];
-	flagscopy := flagrecord ();
-	copyboard (board, pieces, flags, boardcopy, piecescopy, flagscopy);
+	if /check then
+		insert (moves, position (x, y))
+	else {
+		ox := origin.file;
+		oy := origin.rank;
+		mover := board [ox] [oy];
+		if mover.squarepiece = king then {
+			kx := x;
+			ky := y;
+		} else {
+			kingpos := !pieces [king] [color];
+			kx := kingpos.file;
+			ky := kingpos.rank;
+		};
 
-	movepiece (boardcopy, piecescopy, flagscopy, color, origin, position (x, y));
-	if not (ischeck (boardcopy, piecescopy, flagscopy, color, check)) then 
-		insert (moves, position (x, y));
+		# A king that is not in check can only be exposed by its own move,
+		# by a piece leaving a line it shares with the king, or by en
+		# passant, which clears two squares. Any other move is legal.
+		if check = safeking & mover.squarepiece ~= king &
+			ox ~= kx & oy ~= ky & abs (ox - kx) ~= abs (oy - ky) &
+			not (mover.squarepiece = pawn & x ~= ox & target.squarecolor = empty) then
+				insert (moves, position (x, y))
+		else {
+			board [ox] [oy] := blank;
+			board [x] [y] := mover;
 
-	if (board [x] [y]).squarecolor = othercolor (color) then fail;
+			# en passant: the pawn taken stands beside the origin square
+			if mover.squarepiece = pawn & x ~= ox & target.squarecolor = empty then {
+				eppawn := board [x] [oy];
+				board [x] [oy] := blank;
+			};
+
+			# castling: the rook goes to the square the king passed
+			if mover.squarepiece = king & abs (x - ox) = 2 then {
+				rookfrom := if x > ox then h else a;
+				rookto := if x > ox then f else d;
+				rooksq := board [rookfrom] [y];
+				board [rookfrom] [y] := blank;
+				board [rookto] [y] := rooksq;
+			};
+
+			safe := if isattacked (board, kx, ky, othercolor (color)) then &null else 1;
+
+			if \rooksq then {
+				board [rookto] [y] := blank;
+				board [rookfrom] [y] := rooksq;
+			};
+			if \eppawn then board [x] [oy] := eppawn;
+			board [ox] [oy] := mover;
+			board [x] [y] := target;
+
+			if \safe then insert (moves, position (x, y));
+		};
+	};
+
+	if target.squarecolor = othercolor (color) then fail;
 	return;
 end
 
@@ -325,7 +439,8 @@ procedure generateking (board, pieces, flags, color, origin, moves, check);
 
 	cancastle := flags.cancastle [color];
 
-	if cancastle > 0 & \check & not (ischeck (board, pieces, flags, color, check)) then {
+	if cancastle > 0 & \check &
+		(check = safeking | not (ischeck (board, pieces, flags, color, check))) then {
 		if cancastle = (h | a+h) &
 			(board [f] [color^3]).squarecolor = empty &
 			(board [g] [color^3]).squarecolor = empty &
@@ -446,9 +561,18 @@ procedure generatemoves (board, pieces, flags, color, origin, moves, check);
 end
 
 
+# The check argument to use when generating legal moves for color: safeking
+# if its king is not in check now, which is faster, and king otherwise.
+procedure legalmode (board, pieces, flags, color);
+	return if ischeck (board, pieces, flags, color, king) then king else safeking;
+end
+
+
 procedure generateall (board, pieces, flags, color, moves, check);
 	local piece, square, piecemoves, squarelist;
 	
+	if \check then check := legalmode (board, pieces, flags, color);
+
 	every piece := king to pawn do {
 		squarelist := sort (pieces [piece][color]);
 		every square := !squarelist do {

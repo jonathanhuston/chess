@@ -1,8 +1,23 @@
-global pst
+global pst, material, squarevalue, searchdepth, infinity
 
 
 procedure initializebrain ();
+	searchdepth := 4;
+
+	# Wider than any score, mate scores included, so that the search
+	# window never cuts a mate short.
+	infinity := 1000000;
+
+	material := list (6);
+	material [king] := 20000;
+	material [queen] := 900;
+	material [rook] := 500;
+	material [knight] := 320;
+	material [bishop] := 330;
+	material [pawn] := 100;
+
 	initpst ();
+	initsquarevalue ();
 end
 
 
@@ -87,163 +102,217 @@ procedure initpst ();
 end
 
 
-procedure materialvalue (piece);
-	case piece of {
-		king : return 20000;
-		queen : return 900;
-		rook : return 500;
-		knight : return 320;
-		bishop : return 330;
-		pawn : return 100
+# squarevalue [color] [piece] [file] [rank] is what a piece is worth on a
+# square: its material value plus its piece-square value. The tables are
+# written from White's side, so Black reads them with the ranks reversed.
+procedure initsquarevalue ();
+	local color, piece, fl, rk;
+
+	squarevalue := list (2);
+	every color := white to black do {
+		squarevalue [color] := list (6);
+		every piece := king to pawn do {
+			squarevalue [color] [piece] := list (8);
+			every fl := 1 to 8 do {
+				squarevalue [color] [piece] [fl] := list (8);
+				every rk := 1 to 8 do
+					squarevalue [color] [piece] [fl] [rk] := material [piece] +
+						pst [piece] [fl] [if color = white then rk else 9 - rk];
+			};
+		};
 	};
 end
 
 
-procedure pstvalue (piece, fl, rk, color);
-	if color = white then
-		return pst [piece] [fl] [rk]
-	else
-		return pst [piece] [fl] [9 - rk];
-end
-
-
+# The position's score for color: its pieces' worth less the opponent's.
 procedure evaluate (board, pieces, flags, color);
-	local score, c, p, sq, sign;
+	local score, c, p, sq, values;
 
 	score := 0;
-	every c := white to black do {
-		if c = color then sign := 1 else sign := -1;
-		every p := king to pawn do
+	every c := white to black do
+		every p := king to pawn do {
+			values := squarevalue [c] [p];
 			every sq := !pieces [p] [c] do
-				score +:= sign * (materialvalue (p) +
-					pstvalue (p, sq.file, sq.rank, c));
-	};
+				if c = color then
+					score +:= values [sq.file] [sq.rank]
+				else
+					score -:= values [sq.file] [sq.rank];
+		};
 	return score;
 end
 
 
-procedure generatemovelist (board, pieces, flags, color);
-	local movelist, p, sq, moves, dest, squarelist;
+# How much the move from origin to dest changes the mover's score, worked
+# out from the position before the move, without making it. A pawn that
+# reaches the last rank is taken to become a queen.
+procedure movedelta (board, color, origin, dest);
+	local ox, oy, x, y, mover, target, own, delta;
 
-	movelist := [];
-	every p := king to pawn do {
-		squarelist := sort (pieces [p] [color]);
-		every sq := !squarelist do {
-			moves := set ();
-			generatemoves (board, pieces, flags, color, sq, moves, king);
-			every dest := !moves do
-				put (movelist, [position (sq.file, sq.rank),
-					position (dest.file, dest.rank)]);
-		};
-	};
-	return movelist;
+	ox := origin.file;
+	oy := origin.rank;
+	x := dest.file;
+	y := dest.rank;
+	mover := (board [ox] [oy]).squarepiece;
+	target := board [x] [y];
+	own := squarevalue [color];
+
+	delta := own [if mover = pawn & y = (1 | 8) then queen else mover] [x] [y] -
+		own [mover] [ox] [oy];
+
+	if target.squarecolor ~= empty then
+		delta +:= squarevalue [3 - color] [target.squarepiece] [x] [y]
+	else if mover = pawn & x ~= ox then
+		# en passant: the pawn taken stands beside the origin square
+		delta +:= squarevalue [3 - color] [pawn] [x] [oy]
+	else if mover = king & abs (x - ox) = 2 then
+		# castling: the rook moves too
+		delta +:= if x > ox then own [rook] [f] [y] - own [rook] [h] [y]
+			else own [rook] [d] [y] - own [rook] [a] [y];
+
+	return delta;
 end
 
 
-procedure ordermoves (board, movelist);
-	local scored, move, origin, dest, score, victim, attacker;
+# The legal moves of color as a list of [key, origin, dest], best prospects
+# first: captures, the most valuable victim taken by the least valuable
+# piece, and promotions. The key ends in the squares of the move, so no two
+# are equal and the order never depends on how the sets happen to be stored.
+procedure orderedmoves (board, pieces, flags, color, mode);
+	local scored, p, origin, moves, dest, key, victim;
 
 	scored := [];
-	every move := !movelist do {
-		origin := move [1];
-		dest := move [2];
-		score := 0;
-		if (board [dest.file] [dest.rank]).squarecolor ~= empty then {
-			victim := (board [dest.file] [dest.rank]).squarepiece;
-			attacker := (board [origin.file] [origin.rank]).squarepiece;
-			score := materialvalue (victim) * 10 - materialvalue (attacker);
+	every p := king to pawn do
+		every origin := !pieces [p] [color] do {
+			moves := set ();
+			generatemoves (board, pieces, flags, color, origin, moves, mode);
+			every dest := !moves do {
+				key := 0;
+				victim := board [dest.file] [dest.rank];
+				if victim.squarecolor ~= empty then
+					key := material [victim.squarepiece] * 10 - material [p];
+				if p = pawn & dest.rank = (1 | 8) then
+					key +:= 9000;
+				put (scored, [-key * 10000 + origin.file * 1000 + origin.rank * 100 +
+					dest.file * 10 + dest.rank, origin, dest]);
+			};
 		};
-		if (board [origin.file] [origin.rank]).squarepiece = pawn &
-			dest.rank = (1 | 8) then
-			score +:= 9000;
-		put (scored, [-score, origin, dest]);
-	};
-	scored := sortf (scored, 1);
-	movelist := [];
-	every move := !scored do
-		put (movelist, [move [2], move [3]]);
-	return movelist;
+	return sortf (scored, 1);
 end
 
 
-procedure allocboard ();
-	local boardcopy, piecescopy, flagscopy;
+# A copy of the position for trying a move on. The squares and positions
+# themselves are shared with the original: they are never changed in place.
+procedure copystate (board, pieces, flags);
+	local boardcopy, piecescopy, flagscopy, x, p;
 
 	boardcopy := list (8);
-	every !boardcopy := list (8, squarecontent (0, 0));
+	every x := 1 to 8 do
+		boardcopy [x] := copy (board [x]);
+
 	piecescopy := list (6);
-	every !piecescopy := [set (), set ()];
-	flagscopy := flagrecord ();
+	every p := king to pawn do
+		piecescopy [p] := [copy (pieces [p] [white]), copy (pieces [p] [black])];
+
+	flagscopy := flagrecord (copy (flags.cancastle), flags.enpassant, flags.draw, "Q");
+
 	return [boardcopy, piecescopy, flagscopy];
 end
 
 
-procedure negamax (board, pieces, flags, color, depth, alpha, beta);
-	local movelist, best, move, origin, dest, state, score;
+# The score of the position for color, the side to move, searched depth
+# plies ahead. score is the position's score as it stands; it is carried
+# down the tree and adjusted move by move, so nothing is evaluated afresh.
+procedure negamax (board, pieces, flags, color, depth, alpha, beta, score);
+	local mode, movelist, best, entry, state, value, delta;
 
 	thinking ();
 
-	if depth = 0 then
-		return evaluate (board, pieces, flags, color);
+	if depth = 0 then return score;
 
-	movelist := generatemovelist (board, pieces, flags, color);
-	movelist := ordermoves (board, movelist);
+	mode := legalmode (board, pieces, flags, color);
 
-	if *movelist = 0 then {
-		if ischeck (board, pieces, flags, color, king) then
-			return -(99999 + depth)
-		else
-			return 0;
-	};
+	if depth = 1 then
+		return lastply (board, pieces, flags, color, beta, score, mode);
 
-	best := -100000;
-	every move := !movelist do {
-		origin := move [1];
-		dest := move [2];
-		state := allocboard ();
-		copyboard (board, pieces, flags, state [1], state [2], state [3]);
-		movepiece (state [1], state [2], state [3], color,
-			position (origin.file, origin.rank),
-			position (dest.file, dest.rank));
-		score := -negamax (state [1], state [2], state [3],
-			othercolor (color), depth - 1, -beta, -alpha);
-		if score > best then best := score;
-		if score > alpha then alpha := score;
+	movelist := orderedmoves (board, pieces, flags, color, mode);
+
+	if *movelist = 0 then
+		return if mode = king then -(99999 + depth) else 0;
+
+	best := -infinity;
+	every entry := !movelist do {
+		delta := movedelta (board, color, entry [2], entry [3]);
+		state := copystate (board, pieces, flags);
+		movepiece (state [1], state [2], state [3], color, entry [2], entry [3]);
+		value := -negamax (state [1], state [2], state [3], othercolor (color),
+			depth - 1, -beta, -alpha, -(score + delta));
+		if value > best then best := value;
+		if value > alpha then alpha := value;
 		if alpha >= beta then return best;
 	};
 	return best;
 end
 
 
-procedure getcomputermove (board, pieces, flags, color);
-	local movelist, best, bestmove, move, origin, dest, state, score;
+# The last ply of the search: each legal move is scored by what it changes,
+# without being made. Most of the positions a search looks at are here.
+procedure lastply (board, pieces, flags, color, beta, score, mode);
+	local best, p, origin, moves, dest, value;
+
+	every p := king to pawn do
+		every origin := !pieces [p] [color] do {
+			moves := set ();
+			generatemoves (board, pieces, flags, color, origin, moves, mode);
+			every dest := !moves do {
+				value := score + movedelta (board, color, origin, dest);
+				if /best | value > best then {
+					best := value;
+					if best >= beta then return best;
+				};
+			};
+		};
+
+	# no legal move: checkmate or stalemate
+	return \best | (if mode = king then -(99999 + 1) else 0);
+end
+
+
+# The move the brain would play for color, as [origin, dest, score], with
+# the position left as it is.
+procedure choosemove (board, pieces, flags, color);
+	local movelist, best, bestmove, entry, state, value, score, delta;
 
 	initial initializebrain ();
 
-	movelist := generatemovelist (board, pieces, flags, color);
-	movelist := ordermoves (board, movelist);
+	score := evaluate (board, pieces, flags, color);
+	movelist := orderedmoves (board, pieces, flags, color,
+		legalmode (board, pieces, flags, color));
 
-	best := -100000;
+	best := -infinity;
 	bestmove := movelist [1];
 
-	every move := !movelist do {
-		origin := move [1];
-		dest := move [2];
-		state := allocboard ();
-		copyboard (board, pieces, flags, state [1], state [2], state [3]);
-		movepiece (state [1], state [2], state [3], color,
-			position (origin.file, origin.rank),
-			position (dest.file, dest.rank));
-		score := -negamax (state [1], state [2], state [3],
-			othercolor (color), 3, -100000, 100000);
-		if score > best then {
-			best := score;
-			bestmove := move;
+	every entry := !movelist do {
+		delta := movedelta (board, color, entry [2], entry [3]);
+		state := copystate (board, pieces, flags);
+		movepiece (state [1], state [2], state [3], color, entry [2], entry [3]);
+		value := -negamax (state [1], state [2], state [3], othercolor (color),
+			searchdepth - 1, -infinity, -best, -(score + delta));
+		if value > best then {
+			best := value;
+			bestmove := entry;
 		};
 	};
 
-	origin := bestmove [1];
-	dest := bestmove [2];
+	return [bestmove [2], bestmove [3], best];
+end
+
+
+procedure getcomputermove (board, pieces, flags, color);
+	local choice, origin, dest;
+
+	choice := choosemove (board, pieces, flags, color);
+	origin := choice [1];
+	dest := choice [2];
 
 	if (board [origin.file] [origin.rank]).squarepiece = pawn &
 		dest.rank = (1 | 8) then

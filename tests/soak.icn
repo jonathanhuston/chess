@@ -1,9 +1,11 @@
 # Soak test: plays random legal moves and checks after every move that the
 # board array and the piece sets describe the same position, with one king
-# a side. It catches a move that updates one and not the other.
+# a side. It catches a move that updates one and not the other. It also
+# checks, for every piece in every position, that the fast way of asking for
+# legal moves (legalmode) gives the same moves as the thorough one (king).
 #
 #	gcon run tests/soak.icn		10 games
-#	gcon run tests/soak.icn 40	40 games (a few minutes)
+#	gcon run tests/soak.icn 200	200 games (about ten seconds)
 #
 # The games are the same on every run. The exit status is 1 on a mismatch.
 
@@ -30,9 +32,21 @@ procedure consistent (board, pieces);
 end
 
 
+# The squares of a set or list of positions, in order, as "a3 b4 ".
+procedure squarenames (positions);
+	local names, s, result;
+
+	names := [];
+	every s := !positions do put (names, char (ord ("a") + s.file - 1) || s.rank);
+	result := "";
+	every result ||:= !sort (names) || " ";
+	return result;
+end
+
+
 procedure main (args);
 	local games, game, pieces, board, flags, color, plies, total, castlings, enpassants;
-	local movelist, moves, p, s, m, move, origin, dest;
+	local movelist, moves, p, s, m, move, origin, dest, mode, quick;
 
 	initializeconstants ();
 	&random := 20261129;
@@ -51,10 +65,22 @@ procedure main (args);
 
 		until nomoves (board, pieces, flags, color) | isdraw (flags) | plies >= 200 do {
 			movelist := [];
+			mode := legalmode (board, pieces, flags, color);
 			every p := king to pawn & s := !sort (pieces [p] [color]) do {
 				moves := set ();
 				generatemoves (board, pieces, flags, color, s, moves, king);
 				every m := !moves do put (movelist, [s, m]);
+
+				quick := set ();
+				generatemoves (board, pieces, flags, color, s, quick, mode);
+				if squarenames (moves) ~== squarenames (quick) then {
+					displayboard (board);
+					write ("MISMATCH between king and legalmode moves: game ", game,
+						", ply ", plies + 1, ", piece on ", squarenames ([s]));
+					write ("  king:      ", squarenames (moves));
+					write ("  legalmode: ", squarenames (quick));
+					exit (1);
+				};
 			};
 			move := ?movelist;
 			origin := move [1];
@@ -80,5 +106,5 @@ procedure main (args);
 	};
 
 	write (games, " games, ", total, " moves, ", castlings, " castlings, ",
-		enpassants, " en passant captures: board and piece sets always agreed");
+		enpassants, " en passant captures: board, piece sets and move lists always agreed");
 end

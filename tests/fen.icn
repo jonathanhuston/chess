@@ -1,0 +1,55 @@
+# Shared by the tests: setting up a position from a FEN string.
+
+# Sets up a position from the first four fields of a FEN string and returns
+# [board, pieces, flags, side to move].
+procedure loadfen (fen);
+	local pieces, board, flags, fields, rank, file, ch, color, piece, rights, side;
+
+	fields := [];
+	fen ? while tab (upto (~' ')) do put (fields, tab (many (~' ')));
+
+	pieces := list (6);
+	every !pieces := [set (), set ()];
+	board := list (8);
+	every !board := list (8, squarecontent (0, 0));
+	flags := flagrecord ();
+	initializeflags (flags);
+
+	rank := 8;
+	file := 1;
+	every ch := !fields [1] do
+		if ch == "/" then {
+			rank -:= 1;
+			file := 1;
+		} else if any (&digits, ch) then
+			file +:= integer (ch)
+		else {
+			color := if any (&ucase, ch) then white else black;
+			piece := case map (ch) of {
+				"k" : king;
+				"q" : queen;
+				"r" : rook;
+				"n" : knight;
+				"b" : bishop;
+				"p" : pawn
+			};
+			insert (pieces [piece] [color], position (file, rank));
+			board [file] [rank] := squarecontent (color, piece);
+			file +:= 1;
+		};
+
+	side := if fields [2] == "w" then white else black;
+
+	rights := fields [3];
+	flags.cancastle := [0, 0];
+	if find ("K", rights) then flags.cancastle [white] +:= h;
+	if find ("Q", rights) then flags.cancastle [white] +:= a;
+	if find ("k", rights) then flags.cancastle [black] +:= h;
+	if find ("q", rights) then flags.cancastle [black] +:= a;
+
+	if fields [4] ~== "-" then
+		flags.enpassant := position (ord (fields [4] [1]) - ord ("a") + 1,
+			integer (fields [4] [2]));
+
+	return [board, pieces, flags, side];
+end

@@ -1,0 +1,372 @@
+# Tests of the graphical interface, gui.icn, without a window on the screen:
+# the interface is opened on a hidden canvas, mouse and key events are
+# handed straight to guievent, and the results are read from the position
+# and from the pixels drawn.
+#
+#	gcon run tests/gui_test.icn
+#	gcon run tests/gui_test.icn pictures	also saves what was drawn, as
+#						PNG files in the directory
+#						named by TMPDIR (or /tmp)
+#
+# The exit status is 1 if anything failed.
+
+link engine
+link brain
+link gui
+link "tests/fen"
+
+global passcount, failcount, picturedir
+
+
+procedure check (name, condition);
+	if @condition then {
+		passcount +:= 1;
+		write ("PASS  ", name);
+	} else {
+		failcount +:= 1;
+		write ("FAIL  ", name);
+	};
+	return;
+end
+
+
+procedure sq (s);
+	return position (ord (s [1]) - ord ("a") + 1, numeric (s [2]));
+end
+
+
+# The pixel at the middle of a square, as [x, y].
+procedure middle (s);
+	local corner;
+
+	corner := squarecorner (sq (s).file, sq (s).rank);
+	return [corner [1] + gui.sq / 2, corner [2] + gui.sq / 2];
+end
+
+
+procedure press (s);
+	guievent (&lpress, middle (s) [1], middle (s) [2]);
+end
+
+
+procedure release (s);
+	guievent (&lrelease, middle (s) [1], middle (s) [2]);
+end
+
+
+procedure click (s);
+	press (s);
+	release (s);
+end
+
+
+# Presses on one square, drags by way of a point between the two, and
+# releases on the other.
+procedure drag (src, dst);
+	local p, q;
+
+	p := middle (src);
+	q := middle (dst);
+	press (src);
+	guievent (&ldrag, (p [1] + q [1]) / 2 + 7, (p [2] + q [2]) / 2 + 5);
+	guievent (&ldrag, q [1] + 3, q [2] - 4);
+	release (dst);
+end
+
+
+# What stands on a square of the game: color * 10 + piece, or 0 if empty.
+procedure piece (s);
+	local c;
+
+	c := gui.board [sq (s).file] [sq (s).rank];
+	return c.squarecolor * 10 + c.squarepiece;
+end
+
+
+# The colour of an empty, unmarked square, as Pixel reports it.
+procedure plain (s);
+	return if (sq (s).file + sq (s).rank) % 2 = 0 then "0,0,0" else "32896,32896,32896";
+end
+
+
+# Succeeds if anything is drawn on the middle part of a square: a piece, a
+# marker, or a piece being dragged across it.
+procedure drawnon (s);
+	local m, d;
+
+	m := middle (s);
+	every d := -gui.sq / 4 to gui.sq / 4 by 2 do
+		if Pixel (gui.win, m [1] + d, m [2] + d, 1, 1) ~== plain (s) |
+			Pixel (gui.win, m [1] - d, m [2] + d, 1, 1) ~== plain (s) then return;
+	fail;
+end
+
+
+# Succeeds if the square has a frame drawn just inside its edge.
+procedure framed (s);
+	local corner;
+
+	corner := squarecorner (sq (s).file, sq (s).rank);
+	return Pixel (gui.win, corner [1] + gui.sq / 2, corner [2] + 3 * gui.scale, 1, 1) ~== plain (s);
+end
+
+
+# Every square holding a piece of color, as one string.
+procedure whereis (color);
+	local squares, p, s, result;
+
+	squares := [];
+	every p := king to pawn & s := !gui.pieces [p] [color] do
+		put (squares, p || char (ord ("a") + s.file - 1) || s.rank);
+	result := "";
+	every result ||:= !sort (squares) || " ";
+	return result;
+end
+
+
+procedure title ();
+	return WAttrib (gui.win, "label");
+end
+
+
+# Starts a game from a FEN position, the human playing color.
+procedure setup (fen, color);
+	local st;
+
+	st := loadfen (fen);
+	guisetup (st [1], st [2], st [3], color, st [4]);
+end
+
+
+procedure picture (name);
+	if \picturedir then WriteImage (gui.win, picturedir || "/gui-" || name || ".png");
+end
+
+
+procedure main (args);
+	local m, before;
+
+	initializeconstants ();
+	passcount := failcount := 0;
+	if args [1] == "pictures" then picturedir := getenv ("TMPDIR") | "/tmp";
+	searchdepth := 2;
+
+	# --- opening the interface ---
+
+	check ("the interface does not open without its images",
+		create not guiopen (1, "no/such/directory/"));
+	check ("the interface opens on a hidden canvas",
+		create guiopen (1));
+	guinewgame (white);
+	check ("the board is eight 80-pixel squares",
+		create (gui.sq = 80 & WAttrib (gui.win, "width") = 640 & WAttrib (gui.win, "height") = 640));
+	check ("a new game says it is White's turn",
+		create title () == "White's turn");
+	check ("empty squares are plain: e4 light, d4 dark",
+		create (not drawnon ("e4") & not drawnon ("d4") & plain ("e4") == "32896,32896,32896"));
+	check ("pieces are drawn on their squares",
+		create (drawnon ("e2") & drawnon ("e1") & drawnon ("d8") & drawnon ("a7")));
+	check ("White is at the bottom when you play White",
+		create middle ("e1") [2] > middle ("e8") [2]);
+	picture ("1-start");
+
+	# --- picking a piece up ---
+
+	press ("e2");
+	check ("pressing on your own piece picks it up",
+		create (\gui.picked & gui.picked.file = e & gui.picked.rank = 2));
+	check ("its square is framed",
+		create framed ("e2"));
+	check ("unless marks are asked for, the squares it can move to are not marked",
+		create (not drawnon ("e3") & not drawnon ("e4")));
+	picture ("2-picked-up");
+
+	gui.marks := 1;
+	guirefresh ();
+	check ("with marks, the squares it can move to are marked: e3 and e4",
+		create (drawnon ("e3") & drawnon ("e4")));
+	check ("and no others: not e5, d3 or f3",
+		create (not drawnon ("e5") & not drawnon ("d3") & not drawnon ("f3")));
+	picture ("2-picked-up-with-marks");
+
+	m := middle ("h5");
+	guievent (&ldrag, m [1], m [2]);
+	check ("dragging draws the piece under the pointer",
+		create drawnon ("h5"));
+	check ("and not on the square it left",
+		create not drawnon ("e2"));
+	picture ("3-dragging");
+
+	# --- a move by dragging, and the computer's reply ---
+
+	release ("e4");
+	check ("dropping it on a marked square makes the move",
+		create (piece ("e4") = white * 10 + pawn & piece ("e2") = 0));
+	check ("the piece is drawn where it was dropped, and nothing is picked up",
+		create (drawnon ("e4") & not drawnon ("h5") & /gui.picked));
+	check ("then it is Black's turn",
+		create gui.turn = black);
+
+	before := whereis (black);
+	guicomputer ();
+	check ("the computer replies with a move of its own",
+		create (gui.turn = white & whereis (black) ~== before));
+	check ("with marks, its move is shown: both squares are framed",
+		create (framed (char (ord ("a") + gui.lastfrom.file - 1) || gui.lastfrom.rank) &
+			framed (char (ord ("a") + gui.lastto.file - 1) || gui.lastto.rank)));
+	check ("and it is White's turn again",
+		create title () == "White's turn");
+	check ("the thinking indicator is switched off again",
+		create /thinkhook);
+	picture ("4-after-reply");
+
+	gui.marks := &null;
+	guirefresh ();
+	check ("without marks, the computer's move is not framed",
+		create (not framed (char (ord ("a") + gui.lastfrom.file - 1) || gui.lastfrom.rank) &
+			not framed (char (ord ("a") + gui.lastto.file - 1) || gui.lastto.rank)));
+	click ("g1");
+	check ("without marks, a piece picked by a click is still framed, and still moves",
+		create (framed ("g1") & not drawnon ("f3") & not drawnon ("h3")));
+	click ("f3");
+	check ("to the square clicked next",
+		create (piece ("f3") = white * 10 + knight & piece ("g1") = 0));
+	gui.marks := 1;
+
+	# --- a move by two clicks ---
+
+	guinewgame (white);
+	click ("g1");
+	check ("clicking a piece picks it up and leaves it where it is",
+		create (gui.picked.file = g & gui.picked.rank = 1 & piece ("g1") = white * 10 + knight &
+			drawnon ("f3") & drawnon ("h3")));
+	click ("f3");
+	check ("clicking a marked square then moves it",
+		create (piece ("f3") = white * 10 + knight & piece ("g1") = 0 & gui.turn = black));
+
+	# --- moves that are not allowed ---
+
+	guinewgame (white);
+	drag ("e2", "e5");
+	check ("a piece dropped where it cannot go returns to its square",
+		create (piece ("e2") = white * 10 + pawn & piece ("e5") = 0 & drawnon ("e2") &
+			not drawnon ("e5")));
+	check ("and it is still your turn, with nothing picked up",
+		create (gui.turn = white & /gui.picked));
+	press ("e7");
+	check ("the opponent's pieces cannot be picked up",
+		create /gui.picked);
+	release ("e7");
+	press ("e4");
+	check ("nor can an empty square",
+		create /gui.picked);
+	release ("e4");
+	click ("g1");
+	click ("g5");
+	check ("clicking a square the picked piece cannot reach puts it down",
+		create (/gui.picked & piece ("g1") = white * 10 + knight & gui.turn = white));
+	click ("g1");
+	click ("b1");
+	check ("clicking another of your pieces picks that one up",
+		create (gui.picked.file = b & gui.picked.rank = 1));
+
+	# --- special moves ---
+
+	setup ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq -", white);
+	drag ("e1", "g1");
+	check ("castling: dragging the king two squares moves the rook too",
+		create (piece ("g1") = white * 10 + king & piece ("f1") = white * 10 + rook & piece ("h1") = 0));
+
+	setup ("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6", white);
+	drag ("e5", "f6");
+	check ("en passant: the pawn that was passed is taken",
+		create (piece ("f6") = white * 10 + pawn & piece ("f5") = 0 & not drawnon ("f5")));
+
+	# --- promotion ---
+
+	setup ("8/P6k/8/8/8/8/7K/8 w - -", white);
+	drag ("a7", "a8");
+	check ("a pawn dropped on the last rank waits for a choice of piece",
+		create (\gui.promoting & piece ("a7") = white * 10 + pawn & gui.turn = white));
+	picture ("5-promotion");
+	guievent (&lpress, promotionchoice ("N") [1], promotionchoice ("N") [2]);
+	check ("choosing the knight promotes to a knight",
+		create (piece ("a8") = white * 10 + knight & piece ("a7") = 0 & /gui.promoting &
+			gui.turn = black));
+
+	setup ("8/P6k/8/8/8/8/7K/8 w - -", white);
+	drag ("a7", "a8");
+	guievent (&lpress, promotionchoice ("Q") [1], promotionchoice ("Q") [2]);
+	check ("choosing the queen promotes to a queen",
+		create piece ("a8") = white * 10 + queen);
+
+	setup ("8/P6k/8/8/8/8/7K/8 w - -", white);
+	drag ("a7", "a8");
+	guievent (&lpress, 5, 5);
+	check ("clicking away from the choices takes the move back",
+		create (piece ("a7") = white * 10 + pawn & piece ("a8") = 0 & /gui.promoting &
+			gui.turn = white));
+
+	# --- playing Black ---
+
+	guinewgame (black);
+	check ("when you play Black the computer moves first",
+		create gui.turn = white);
+	guicomputer ();
+	check ("and the board is turned round, Black at the bottom",
+		create (gui.turn = black & middle ("e8") [2] > middle ("e1") [2] &
+			middle ("a8") [1] > middle ("h8") [1]));
+	drag ("e7", "e5");
+	check ("dragging works on the turned board",
+		create (piece ("e5") = black * 10 + pawn & piece ("e7") = 0));
+	picture ("6-playing-black");
+
+	# --- the end of the game ---
+
+	setup ("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - -", white);
+	drag ("d1", "d8");
+	check ("checkmate ends the game and the title says who won",
+		create (\gui.over & find ("Checkmate", title ()) & find ("White wins", title ())));
+	guicomputer ();
+	press ("g1");
+	check ("after that nothing moves",
+		create (/gui.picked & piece ("d8") = white * 10 + rook & piece ("g8") = black * 10 + king));
+	picture ("7-checkmate");
+
+	setup ("7k/5Q2/6K1/8/8/8/8/8 b - -", white);
+	check ("stalemate is recognised as soon as it is on the board",
+		create (\gui.over & find ("Stalemate", title ())));
+
+	setup ("4k3/8/8/8/8/8/4q3/4K3 w - -", white);
+	check ("the title says when you are in check",
+		create find ("check", title ()));
+
+	# --- keys ---
+
+	guievent ("n", 0, 0);
+	check ("n starts a new game",
+		create (/gui.over & gui.turn = white & piece ("e2") = white * 10 + pawn &
+			piece ("d8") = black * 10 + queen & title () == "White's turn"));
+	check ("the game goes on until q is pressed",
+		create /gui.quit);
+	guievent ("q", 0, 0);
+	check ("q asks to quit",
+		create \gui.quit);
+
+	# --- a display with two device pixels to the point ---
+
+	check ("the interface opens at twice the size when asked",
+		create guiopen (1, &null, 2));
+	guinewgame (white);
+	check ("with 160-pixel squares and pieces drawn on them",
+		create (gui.sq = 160 & WAttrib (gui.win, "width") = 1280 & drawnon ("e2") &
+			not drawnon ("e4")));
+	drag ("e2", "e4");
+	check ("and moves work there",
+		create piece ("e4") = white * 10 + pawn);
+	picture ("8-double-size");
+
+	write ();
+	write ("gui test: ", passcount, " passed, ", failcount, " failed");
+	if failcount > 0 then exit (1);
+end

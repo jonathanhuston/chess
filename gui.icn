@@ -1,0 +1,548 @@
+# The graphical interface: chess -g. A window with the board, on which the
+# human moves by dragging a piece, or by clicking it and then clicking the
+# square it should go to.
+#
+# All of the game is the engine's: this file keeps a position (board, pieces,
+# flags), asks the engine which moves are legal, and has it make them.
+#
+# Drawing is done in two steps so that nothing flickers. The board and the
+# pieces at rest are drawn on a hidden canvas (base) whenever they change;
+# each frame is then put together on a second hidden canvas (buf), which
+# adds a piece being dragged or the promotion choices, and is copied to the
+# window in one go.
+
+record guistate (
+	win, base, buf,			# the window and the two hidden canvases
+	sq, scale, dir,			# pixels per square, 1 or 2, where the images are
+	marks,				# set to show where a piece may go, and the computer's last move
+	board, pieces, flags,		# the position
+	human, turn,			# the human's color, and whose move it is
+	picked, dests,			# the square of the piece picked up, and where it may go
+	dragging, dragx, dragy,		# set while the button is down, and the pointer
+	lastfrom, lastto,		# the computer's last move
+	promoting,			# [origin, dest] while a promotion piece is being chosen
+	over, dead,			# how the game ended, and the color of a mated king
+	quit,				# set when the human asks to leave
+	dots, dotsat)			# the thinking indicator in the title
+
+global gui
+
+# Why guiopen last failed.
+global guiproblem
+
+
+# The directory the program is in, ending in a slash, or "" if it was
+# started by its bare name.
+procedure programdir ();
+	local dir;
+
+	dir := "";
+	&progname ? while dir ||:= tab (upto ('/')) || move (1);
+	return dir;
+end
+
+
+# The directory holding the images: dir if one is given, otherwise the
+# images directory beside the program, or in the current directory.
+procedure findimages (dir);
+	local d, f;
+
+	every d := (\dir) | (/dir & (programdir () || "images/" | "images/")) do
+		if f := open (d || "1x/WhiteKing.png") then {
+			close (f);
+			return d;
+		};
+	fail;
+end
+
+
+# Opens the interface, on a canvas that is never shown if hidden is set.
+# scale is 1, or 2 for a display with two device pixels to the point: Gcon
+# draws an image one pixel to the point, so the pieces are only sharp there
+# if the program is run with ICONSDL_SCALE=1, which makes a point a device
+# pixel, and everything is drawn at twice the size. Fails if the images or
+# the window cannot be opened, and guiproblem says which.
+procedure guiopen (hidden, dir, scale);
+	local found, size, win, base, buf;
+
+	/scale := if getenv ("ICONSDL_SCALE") == "1" then 2 else 1;
+
+	if not (found := findimages (dir)) then {
+		guiproblem := "cannot find the piece images (" ||
+			(\dir | (programdir () || "images/")) || ")";
+		fail;
+	};
+
+	size := "size=" || 8 * 80 * scale || "," || 8 * 80 * scale;
+	# gamma=1.0: without it Icon lightens every colour it is given
+	if not (win := open ("Chess", "g", size, "gamma=1.0",
+		"canvas=" || (if \hidden then "hidden" else "normal"))) then {
+			guiproblem := "cannot open a window";
+			fail;
+	};
+	base := open ("base", "g", size, "gamma=1.0", "canvas=hidden");
+	buf := open ("buffer", "g", size, "gamma=1.0", "canvas=hidden");
+
+	if \gui then every close (gui.win | gui.base | gui.buf);
+	gui := guistate ();
+	gui.win := win;
+	gui.base := base;
+	gui.buf := buf;
+	gui.sq := 80 * scale;
+	gui.scale := scale;
+	gui.dir := found;
+	return gui;
+end
+
+
+# Starts a game from the opening position, the human playing color.
+procedure guinewgame (color);
+	local pieces, board, flags;
+
+	pieces := list (6);
+	initializepieces (pieces);
+	board := list (8);
+	initializeboard (board, pieces);
+	flags := flagrecord ();
+	initializeflags (flags);
+	guisetup (board, pieces, flags, color, white);
+end
+
+
+# Starts a game from any position: the human plays color, and turn is the
+# color to move.
+procedure guisetup (board, pieces, flags, color, turn);
+	gui.board := board;
+	gui.pieces := pieces;
+	gui.flags := flags;
+	gui.human := color;
+	gui.turn := turn;
+	gui.picked := gui.dragging := gui.lastfrom := gui.lastto := &null;
+	gui.promoting := gui.over := gui.dead := gui.quit := &null;
+	gui.dests := [];
+	guicheckend ();
+	guirefresh ();
+end
+
+
+procedure colorname (color);
+	return if color = white then "White" else "Black";
+end
+
+
+# --- where things are ---
+
+# The top left pixel of a square, as [x, y]. The human's side of the board
+# is at the bottom.
+procedure squarecorner (file, rank);
+	if gui.human = black then
+		return [(8 - file) * gui.sq, (rank - 1) * gui.sq]
+	else
+		return [(file - 1) * gui.sq, (8 - rank) * gui.sq];
+end
+
+
+# The square at a pixel, as a position; fails off the board.
+procedure squareat (x, y);
+	local column, row;
+
+	if not (0 <= x < 8 * gui.sq & 0 <= y < 8 * gui.sq) then fail;
+	column := x / gui.sq;
+	row := y / gui.sq;
+	if gui.human = black then
+		return position (8 - column, row + 1)
+	else
+		return position (column + 1, 8 - row);
+end
+
+
+# The middle pixel of the promotion choice for a letter of "QRNB", as
+# [x, y]. The choices are a row of four squares across the middle of the
+# board.
+procedure promotionchoice (letter);
+	return [2 * gui.sq + (find (letter, "QRNB") - 1) * gui.sq + gui.sq / 2, 4 * gui.sq];
+end
+
+
+# --- drawing ---
+
+# Draws a piece with its middle at (cx, cy). The images are the size they
+# are drawn at, in the proportions tools/makeimages.sh gives them.
+procedure drawpiece (w, color, piece, cx, cy, fallen);
+	local name, pw, ph;
+
+	name := colorname (color) || case piece of {
+		king : "King";
+		queen : "Queen";
+		rook : "Rook";
+		knight : "Knight";
+		bishop : "Bishop";
+		pawn : "Pawn"
+	};
+	if \fallen then {
+		name := "Dead" || name;
+		pw := 73;
+		ph := 36;
+	} else if piece = pawn then {
+		pw := 36;
+		ph := 58;
+	} else {
+		pw := 58;
+		ph := 73;
+	};
+	ReadImage (w, gui.dir || gui.scale || "x/" || name || ".png",
+		cx - pw * gui.scale / 2, cy - ph * gui.scale / 2);
+end
+
+
+# A frame just inside the edge of a square.
+procedure drawframe (w, square, color);
+	local corner, width;
+
+	corner := squarecorner (square.file, square.rank);
+	width := 4 * gui.scale;
+	Fg (w, color);
+	WAttrib (w, "linewidth=" || width);
+	DrawRectangle (w, corner [1] + width / 2, corner [2] + width / 2,
+		gui.sq - width, gui.sq - width);
+end
+
+
+# Draws the board and the pieces at rest on the base canvas.
+procedure drawbase ();
+	local w, file, rank, corner, content, square, dark, mx, my;
+
+	w := gui.base;
+
+	every file := a to h & rank := 1 to 8 do {
+		corner := squarecorner (file, rank);
+		Fg (w, if (file + rank) % 2 = 0 then "#000000" else "#808080");
+		FillRectangle (w, corner [1], corner [2], gui.sq, gui.sq);
+	};
+
+	# the computer's last move, if marks are wanted; the piece picked up, always
+	if \gui.marks then {
+		drawframe (w, \gui.lastfrom, "#c9a227");
+		drawframe (w, \gui.lastto, "#c9a227");
+	};
+	drawframe (w, \gui.picked, "#3a7bd5");
+
+	every file := a to h & rank := 1 to 8 do {
+		content := gui.board [file] [rank];
+		if content.squarecolor = empty then next;
+		# the piece being dragged is drawn with the frame, under the pointer
+		if \gui.dragging & gui.picked.file = file & gui.picked.rank = rank then next;
+		corner := squarecorner (file, rank);
+		drawpiece (w, content.squarecolor, content.squarepiece,
+			corner [1] + gui.sq / 2, corner [2] + gui.sq / 2,
+			if content.squarepiece = king & content.squarecolor = \gui.dead then 1 else &null);
+	};
+
+	# where the picked piece may go, if marks are wanted: a dot on an
+	# empty square, a ring round a piece that would be taken
+	if \gui.marks then every square := !gui.dests do {
+		corner := squarecorner (square.file, square.rank);
+		mx := corner [1] + gui.sq / 2;
+		my := corner [2] + gui.sq / 2;
+		dark := (square.file + square.rank) % 2 = 0 | &null;
+		Fg (w, if \dark then "#9a9a9a" else "#303030");
+		if (gui.board [square.file] [square.rank]).squarecolor = empty then
+			FillCircle (w, mx, my, gui.sq / 7)
+		else {
+			WAttrib (w, "linewidth=" || 3 * gui.scale);
+			DrawCircle (w, mx, my, gui.sq * 9 / 20);
+		};
+	};
+end
+
+
+# Puts a frame together and shows it: the base, then whatever is in motion.
+procedure show ();
+	local size, content, x, letter, choice;
+
+	size := 8 * gui.sq;
+	CopyArea (gui.base, gui.buf, 0, 0, size, size, 0, 0);
+
+	if \gui.dragging then {
+		content := gui.board [gui.picked.file] [gui.picked.rank];
+		drawpiece (gui.buf, content.squarecolor, content.squarepiece, gui.dragx, gui.dragy);
+	};
+
+	if \gui.promoting then {
+		x := 2 * gui.sq;
+		Fg (gui.buf, "#808080");
+		FillRectangle (gui.buf, x, 7 * gui.sq / 2, 4 * gui.sq, gui.sq);
+		Fg (gui.buf, "#ffffff");
+		WAttrib (gui.buf, "linewidth=" || 3 * gui.scale);
+		DrawRectangle (gui.buf, x, 7 * gui.sq / 2, 4 * gui.sq, gui.sq);
+		every letter := !"QRNB" do {
+			choice := promotionchoice (letter);
+			drawpiece (gui.buf, gui.human, case letter of {
+				"Q" : queen;
+				"R" : rook;
+				"N" : knight;
+				"B" : bishop
+			}, choice [1], choice [2]);
+		};
+	};
+
+	CopyArea (gui.buf, gui.win, 0, 0, size, size, 0, 0);
+end
+
+
+# The window's title: whose turn it is, or how the game ended.
+procedure guititle (suffix);
+	local label;
+
+	if \gui.over then
+		label := gui.over || "   (n: new game, q: quit)"
+	else if gui.turn = gui.human then {
+		label := colorname (gui.turn) || "'s turn";
+		if ischeck (gui.board, gui.pieces, gui.flags, gui.turn, king) then
+			label ||:= " (check)";
+	} else
+		label := colorname (gui.turn) || " is thinking" || (\suffix | "");
+
+	WAttrib (gui.win, "label=" || label);
+end
+
+
+# Redraws everything after the position, or what is picked up, has changed.
+procedure guirefresh ();
+	guititle ();
+	drawbase ();
+	show ();
+end
+
+
+# --- the game ---
+
+# Notes how the game has ended, if it has.
+procedure guicheckend ();
+	if nomoves (gui.board, gui.pieces, gui.flags, gui.turn) then {
+		if ischeck (gui.board, gui.pieces, gui.flags, gui.turn, king) then {
+			gui.over := "Checkmate: " || colorname (othercolor (gui.turn)) || " wins";
+			gui.dead := gui.turn;
+		} else
+			gui.over := "Stalemate";
+	} else if isdraw (gui.flags) then
+		gui.over := "Draw: fifty moves without a capture or a pawn move";
+end
+
+
+# The squares the piece on origin may legally move to, as a list.
+procedure destinations (origin);
+	local moves;
+
+	moves := set ();
+	generatemoves (gui.board, gui.pieces, gui.flags, gui.turn, origin, moves,
+		legalmode (gui.board, gui.pieces, gui.flags, gui.turn));
+	return sort (moves);
+end
+
+
+# Succeeds if the picked piece may move to square.
+procedure isdestination (square);
+	return samesquare (!gui.dests, square);
+end
+
+
+procedure putdown ();
+	gui.picked := gui.dragging := &null;
+	gui.dests := [];
+end
+
+
+# Makes the human's move from origin to dest. letter is the piece a pawn
+# becomes on the last rank.
+procedure guiplay (origin, dest, letter);
+	gui.flags.promotion := \letter | "Q";
+	movepiece (gui.board, gui.pieces, gui.flags, gui.turn, origin, dest);
+	gui.flags.promotion := "Q";
+	guiturnover ();
+end
+
+
+# What follows any move: the other side is to move, unless the game is over.
+procedure guiturnover ();
+	putdown ();
+	gui.promoting := &null;
+	if gui.turn = black then gui.flags.counter +:= 1;
+	gui.turn := othercolor (gui.turn);
+	guicheckend ();
+	guirefresh ();
+end
+
+
+# The human has put the picked piece on a square it may go to.
+procedure guimove (dest);
+	local origin;
+
+	origin := gui.picked;
+	if (gui.board [origin.file] [origin.rank]).squarepiece = pawn & dest.rank = (1 | 8) then {
+		# ask which piece it becomes before making the move
+		gui.promoting := [origin, dest];
+		gui.dragging := &null;
+		gui.dests := [];
+		guirefresh ();
+	} else {
+		gui.lastfrom := gui.lastto := &null;
+		guiplay (origin, dest);
+	};
+end
+
+
+# The computer's move, if it is the computer's turn.
+procedure guicomputer ();
+	if \gui.over | gui.turn = gui.human then return;
+
+	guirefresh ();
+	WFlush (gui.win);
+
+	gui.dots := 0;
+	gui.dotsat := &time;
+	thinkhook := guithinking;
+	getcomputermove (gui.board, gui.pieces, gui.flags, gui.turn);
+	thinkhook := &null;
+
+	gui.lastfrom := copy (gui.flags.origin);
+	gui.lastto := copy (gui.flags.dest);
+	gui.flags.promotion := "Q";
+	guiturnover ();
+end
+
+
+# Called by the brain as it searches: every half second the title gains a
+# dot, up to three, so that the window is seen to be alive.
+procedure guithinking ();
+	if &time - gui.dotsat >= 500 then {
+		gui.dotsat := &time;
+		gui.dots := (gui.dots + 1) % 4;
+		guititle (repl (".", gui.dots));
+		WFlush (gui.win);
+	};
+end
+
+
+# --- the mouse and the keyboard ---
+
+procedure guipress (x, y);
+	local square, letter, choice, move;
+
+	if \gui.over then return;
+
+	if \gui.promoting then {
+		move := gui.promoting;
+		every letter := !"QRNB" do {
+			choice := promotionchoice (letter);
+			if abs (x - choice [1]) <= gui.sq / 2 & abs (y - choice [2]) <= gui.sq / 2 then {
+				gui.lastfrom := gui.lastto := &null;
+				guiplay (move [1], move [2], letter);
+				return;
+			};
+		};
+		# a click anywhere else takes the move back
+		gui.promoting := &null;
+		putdown ();
+		guirefresh ();
+		return;
+	};
+
+	if gui.turn ~= gui.human then return;
+	square := squareat (x, y) | return;
+
+	if \gui.picked then {
+		if isdestination (square) then {
+			guimove (square);
+			return;
+		};
+		putdown ();
+	};
+
+	if (gui.board [square.file] [square.rank]).squarecolor = gui.human then {
+		gui.picked := square;
+		gui.dests := destinations (square);
+		gui.dragging := 1;
+		gui.dragx := x;
+		gui.dragy := y;
+	};
+	guirefresh ();
+end
+
+
+procedure guidrag (x, y);
+	if /gui.dragging then return;
+	gui.dragx := x;
+	gui.dragy := y;
+	show ();
+end
+
+
+procedure guirelease (x, y);
+	local square;
+
+	if /gui.dragging then return;
+	gui.dragging := &null;
+
+	if square := squareat (x, y) then {
+		if isdestination (square) then {
+			guimove (square);
+			return;
+		};
+		# let go where it was picked up: it stays picked, for a second click
+		if samesquare (square, gui.picked) then {
+			guirefresh ();
+			return;
+		};
+	};
+
+	putdown ();
+	guirefresh ();
+end
+
+
+# Handles one event: a mouse event with its pixel, or a key.
+procedure guievent (event, x, y);
+	case event of {
+		&lpress : guipress (x, y);
+		&ldrag : guidrag (x, y);
+		&lrelease : guirelease (x, y);
+		"q" | "Q" : gui.quit := 1;
+		"n" | "N" : guinewgame (gui.human)
+	};
+	return;
+end
+
+
+# The next event from the window. Fails when the window has been closed.
+procedure nextevent ();
+	local event;
+
+	&error := 1;
+	event := Event (gui.win) | fail;
+	&error := 0;
+	return event;
+end
+
+
+# Plays a game in a window. firstplayer is human or computer, as for the
+# engine's playgame; marks is set to show where a picked piece may go and
+# the computer's last move.
+procedure playgui (firstplayer, marks);
+	local event;
+
+	if not guiopen () then {
+		write (&errout, programname (), ": ", guiproblem);
+		exit (1);
+	};
+	gui.marks := marks;
+	guinewgame (if firstplayer = human then white else black);
+
+	until \gui.quit do
+		if /gui.over & gui.turn ~= gui.human then
+			guicomputer ()
+		else {
+			event := nextevent () | break;
+			guievent (event, &x, &y);
+		};
+end

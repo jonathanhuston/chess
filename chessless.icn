@@ -1,5 +1,6 @@
 link engine
 link brainless
+link gui
 
 
 procedure main (args);

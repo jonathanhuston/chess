@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the rule tests, the brain tests, the command line test, the render
+# Runs the rule tests, the brain tests, the command line test, the tests of
+# the graphical interface (on a hidden canvas: no window appears), the render
 # test, then perft on six reference positions.
 # Needs gcon and python3 on the PATH; can be started from any directory.
 #
@@ -16,6 +17,8 @@ echo
 gcon run tests/brain_test.icn || status=1
 echo
 tests/cli_test.sh || status=1
+echo
+gcon run tests/gui_test.icn || status=1
 echo
 python3 tests/render_test.py || status=1
 echo

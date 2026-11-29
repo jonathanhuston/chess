@@ -10,7 +10,7 @@ global safeking
 
 global searchdepth
 
-global thinkstart, thinkdots
+global thinkstart, thinkdots, thinkhook
 
 record position (file, rank)
 
@@ -18,7 +18,7 @@ record squarecontent (squarecolor, squarepiece)
 
 record flagrecord (cancastle, enpassant, draw, promotion, origin, dest, counter)
 
-record options (mode, games, depth, problem)
+record options (mode, games, depth, gui, marks, problem)
 
 
 procedure initializeconstants ();
@@ -688,6 +688,8 @@ end
 
 # The thinking indicator. A brain calls thinking () often while it searches;
 # a dot is written for each second of processor time since startthinking ().
+# If thinkhook is set to a procedure, that is called instead: the graphical
+# interface shows its own indicator.
 procedure startthinking ();
 	flush (&output);
 	thinkstart := &time;
@@ -696,6 +698,8 @@ end
 
 
 procedure thinking ();
+	if \thinkhook then return thinkhook ();
+
 	if &time - \thinkstart >= 1000 * (thinkdots + 1) then {
 		writes (".");
 		flush (&output);
@@ -841,8 +845,8 @@ end
 
 
 # Reads the command line into an options record. mode is "white" (the human
-# plays White), "black", "selfplay" or "help"; games and depth are set if
-# they were given. If the command line is wrong, problem says how.
+# plays White), "black", "selfplay" or "help"; games, depth, gui and marks
+# are set if they were given. If the command line is wrong, problem says how.
 procedure parseargs (args);
 	local opts, i, arg;
 
@@ -873,6 +877,10 @@ procedure parseargs (args);
 					return opts;
 				};
 			}
+			"-g" | "--gui" :
+				opts.gui := 1;
+			"-m" | "--marks" :
+				opts.marks := 1;
 			"-d" | "--depth" : {
 				i +:= 1;
 				if not (opts.depth := wholenumber (args [i])) then {
@@ -887,18 +895,28 @@ procedure parseargs (args);
 		};
 		i +:= 1;
 	};
+
+	if \opts.gui & opts.mode == "selfplay" then
+		opts.problem := "-g cannot be used with -c"
+	else if \opts.marks & /opts.gui then
+		opts.problem := "-m only works with -g";
 	return opts;
 end
 
 
 procedure showhelp (name);
-	write ("usage: ", name, " [-b | -c games] [-d depth]");
+	write ("usage: ", name, " [-g [-m]] [-b] [-d depth]");
+	write ("       ", name, " -c games [-d depth]");
 	write ("       ", name, " -h");
 	write ();
-	write ("Play chess against the computer in the terminal.");
+	write ("Play chess against the computer, in the terminal or in a window.");
 	write ();
 	write ("  (no option)           you play White");
 	write ("  -b, --black           you play Black, and the computer moves first");
+	write ("  -g, --gui             play in a window: drag a piece, or click it and");
+	write ("                        then click where it goes (n: new game, q: quit)");
+	write ("  -m, --marks           with -g: mark the squares a piece you pick up may");
+	write ("                        go to, and frame the computer's last move");
 	write ("  -c N, --selfplay N    the computer plays itself for N games");
 	write ("  -d N, --depth N       the computer looks N plies (half-moves) ahead.");
 	write ("                        The default is ", searchdepth, "; each extra ply takes several");
@@ -932,7 +950,9 @@ procedure runchess (args);
 
 	searchdepth := \opts.depth;
 
-	case opts.mode of {
+	if \opts.gui then
+		playgui (if opts.mode == "black" then computer else human, opts.marks)
+	else case opts.mode of {
 		"white" : playgame (human);
 		"black" : playgame (computer);
 		"selfplay" : traincomputer (opts.games)

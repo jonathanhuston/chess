@@ -40,7 +40,7 @@ firstmove() { grep -m1 -E '^1\. [a-h]' "$out" | sed -e 's/^1\. \.* *//'; }
 run chess '' -h
 check "-h exits with status 0" "$([ $status = 0 ] && echo yes)"
 check "-h shows a usage line naming the program" "$(has '^usage: chess ' "$out" && echo yes)"
-for option in '-b, --black' '-c N, --selfplay N' '-d N, --depth N' '-h, --help'; do
+for option in '-b, --black' '-g, --gui' '-m, --marks' '-c N, --selfplay N' '-d N, --depth N' '-h, --help'; do
 	check "-h describes $option" "$(has "$option" "$out" && echo yes)"
 done
 check "-h gives the default depth" "$(has 'default is 5' "$out" && echo yes)"
@@ -105,6 +105,10 @@ mistake "-c without a number" "needs a number of games" -c
 mistake "-c 0" "needs a number of games" -c 0
 mistake "an unknown option" "unknown option -x" -x
 mistake "-b with -c" "not both" -b -c 1
+mistake "-g with -c" "cannot be used with -c" -g -c 1
+mistake "-m without -g" "only works with -g" -m
+mistake "--marks without -g" "only works with -g" -b --marks
+mistake "-c with --gui" "cannot be used with -c" -c 1 --gui
 
 echo
 if [ $failed = 0 ]; then

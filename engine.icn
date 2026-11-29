@@ -8,6 +8,8 @@ global human, computer
 
 global safeking
 
+global searchdepth
+
 global thinkstart, thinkdots
 
 record position (file, rank)
@@ -15,6 +17,8 @@ record position (file, rank)
 record squarecontent (squarecolor, squarepiece)
 
 record flagrecord (cancastle, enpassant, draw, promotion, origin, dest, counter)
+
+record options (mode, games, depth, problem)
 
 
 procedure initializeconstants ();
@@ -45,6 +49,10 @@ procedure initializeconstants ();
 	# asks for legal moves only, and adds that the caller knows the king is
 	# not in check now, which lets most moves through without a test.
 	safeking := 2;
+
+	# How many plies ahead a brain searches, unless the -d option says
+	# otherwise.
+	searchdepth := 5;
 end
 
 
@@ -807,16 +815,126 @@ local playercolor, player;
 end
 
 
-procedure runchess (args);
-	initializeconstants ();
+# The program's name as it was typed, without any directory.
+procedure programname ();
+	local name;
 
-	if *args = 0 then
-		playgame (human)
-	else if args [1] == "-b" then
-		playgame (computer)
-	else if args [1] == "-c" & \args [2] then
-		traincomputer (numeric (args [2]))
-	else 
-		write ("Invalid arguments.");
+	name := &progname;
+	name ? {
+		while tab (upto ('/')) do move (1);
+		name := tab (0);
+	};
+	return name;
 end
 
+
+# s as an integer, if it is written as a whole number of 1 or more.
+procedure wholenumber (s);
+	local n;
+
+	if \s ? (tab (many (&digits)) & pos (0)) then {
+		n := integer (s);
+		if n >= 1 then return n;
+	};
+	fail;
+end
+
+
+# Reads the command line into an options record. mode is "white" (the human
+# plays White), "black", "selfplay" or "help"; games and depth are set if
+# they were given. If the command line is wrong, problem says how.
+procedure parseargs (args);
+	local opts, i, arg;
+
+	opts := options ("white");
+	i := 1;
+	while arg := args [i] do {
+		case arg of {
+			"-h" | "--help" : {
+				opts.mode := "help";
+				return opts;
+			}
+			"-b" | "--black" : {
+				if opts.mode == "selfplay" then {
+					opts.problem := "choose -b or -c, not both";
+					return opts;
+				};
+				opts.mode := "black";
+			}
+			"-c" | "--selfplay" : {
+				if opts.mode == "black" then {
+					opts.problem := "choose -b or -c, not both";
+					return opts;
+				};
+				opts.mode := "selfplay";
+				i +:= 1;
+				if not (opts.games := wholenumber (args [i])) then {
+					opts.problem := arg || " needs a number of games, 1 or more";
+					return opts;
+				};
+			}
+			"-d" | "--depth" : {
+				i +:= 1;
+				if not (opts.depth := wholenumber (args [i])) then {
+					opts.problem := arg || " needs a depth in plies, 1 or more";
+					return opts;
+				};
+			}
+			default : {
+				opts.problem := "unknown option " || arg;
+				return opts;
+			}
+		};
+		i +:= 1;
+	};
+	return opts;
+end
+
+
+procedure showhelp (name);
+	write ("usage: ", name, " [-b | -c games] [-d depth]");
+	write ("       ", name, " -h");
+	write ();
+	write ("Play chess against the computer in the terminal.");
+	write ();
+	write ("  (no option)           you play White");
+	write ("  -b, --black           you play Black, and the computer moves first");
+	write ("  -c N, --selfplay N    the computer plays itself for N games");
+	write ("  -d N, --depth N       the computer looks N plies (half-moves) ahead.");
+	write ("                        The default is ", searchdepth, "; each extra ply takes several");
+	write ("                        times as long. chessless, which moves at random,");
+	write ("                        ignores it.");
+	write ("  -h, --help            show this help");
+	write ();
+	write ("Enter a move as its two squares: e2e4. To promote, add the piece: e7e8Q");
+	write ("(Q, R, N or B). To castle, move the king two squares: e1g1. Type draw to");
+	write ("end the game as a draw.");
+end
+
+
+procedure runchess (args);
+	local opts, name;
+
+	initializeconstants ();
+	name := programname ();
+	opts := parseargs (args);
+
+	if \opts.problem then {
+		write (&errout, name, ": ", opts.problem);
+		write (&errout, "Try '", name, " -h' for the options.");
+		exit (1);
+	};
+
+	if opts.mode == "help" then {
+		showhelp (name);
+		return;
+	};
+
+	searchdepth := \opts.depth;
+
+	case opts.mode of {
+		"white" : playgame (human);
+		"black" : playgame (computer);
+		"selfplay" : traincomputer (opts.games)
+	};
+end

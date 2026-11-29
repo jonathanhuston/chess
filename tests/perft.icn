@@ -1,0 +1,151 @@
+# Perft: counts the legal move sequences of a given length from a position
+# and compares the counts with published figures. A wrong count means the
+# move generator offers an illegal move or misses a legal one.
+#
+#	gcon run tests/perft.icn		quick depths (about 10 seconds)
+#	gcon run tests/perft.icn full		every listed depth (minutes)
+#	gcon run tests/perft.icn "FEN" 3	count any position to depth 3
+#
+# The CPU time printed at the end makes this a benchmark of move generation.
+# The exit status is 1 if any count is wrong.
+
+link engine
+
+
+# Sets up a position from the first four fields of a FEN string and returns
+# [board, pieces, flags, side to move].
+procedure loadfen (fen);
+	local pieces, board, flags, fields, rank, file, ch, color, piece, rights, side;
+
+	fields := [];
+	fen ? while tab (upto (~' ')) do put (fields, tab (many (~' ')));
+
+	pieces := list (6);
+	every !pieces := [set (), set ()];
+	board := list (8);
+	every !board := list (8, squarecontent (0, 0));
+	flags := flagrecord ();
+	initializeflags (flags);
+
+	rank := 8;
+	file := 1;
+	every ch := !fields [1] do
+		if ch == "/" then {
+			rank -:= 1;
+			file := 1;
+		} else if any (&digits, ch) then
+			file +:= integer (ch)
+		else {
+			color := if any (&ucase, ch) then white else black;
+			piece := case map (ch) of {
+				"k" : king;
+				"q" : queen;
+				"r" : rook;
+				"n" : knight;
+				"b" : bishop;
+				"p" : pawn
+			};
+			insert (pieces [piece] [color], position (file, rank));
+			board [file] [rank] := squarecontent (color, piece);
+			file +:= 1;
+		};
+
+	side := if fields [2] == "w" then white else black;
+
+	rights := fields [3];
+	flags.cancastle := [0, 0];
+	if find ("K", rights) then flags.cancastle [white] +:= h;
+	if find ("Q", rights) then flags.cancastle [white] +:= a;
+	if find ("k", rights) then flags.cancastle [black] +:= h;
+	if find ("q", rights) then flags.cancastle [black] +:= a;
+
+	if fields [4] ~== "-" then
+		flags.enpassant := position (ord (fields [4] [1]) - ord ("a") + 1,
+			integer (fields [4] [2]));
+
+	return [board, pieces, flags, side];
+end
+
+
+# A promotion counts as four moves, one for each piece.
+procedure perft (board, pieces, flags, color, depth);
+	local count, p, s, moves, m, promo, letter, b2, p2, f2;
+
+	count := 0;
+	every p := king to pawn do
+		every s := !sort (pieces [p] [color]) do {
+			moves := set ();
+			generatemoves (board, pieces, flags, color, s, moves, king);
+			every m := !moves do {
+				promo := if p = pawn & m.rank = (1 | 8) then "QRNB" else "Q";
+				if depth = 1 then
+					count +:= *promo
+				else every letter := !promo do {
+					b2 := list (8);
+					every !b2 := list (8, squarecontent (0, 0));
+					p2 := list (6);
+					every !p2 := [set (), set ()];
+					f2 := flagrecord ();
+					copyboard (board, pieces, flags, b2, p2, f2);
+					f2.promotion := letter;
+					movepiece (b2, p2, f2, color, position (s.file, s.rank),
+						position (m.file, m.rank));
+					count +:= perft (b2, p2, f2, othercolor (color), depth - 1);
+				};
+			};
+		};
+	return count;
+end
+
+
+procedure main (args);
+	local suite, row, st, d, n, depth, wrong, started;
+
+	initializeconstants ();
+	started := &time;
+
+	if find ("/", args [1]) then {
+		st := loadfen (args [1]);
+		every d := 1 to (integer (args [2]) | 1) do
+			write ("depth ", d, ": ", right (perft (st [1], st [2], st [3], st [4], d), 9));
+		write ((&time - started) / 1000.0, " seconds of CPU time");
+		return;
+	};
+
+	# name, position, published counts for depths 1, 2, ..., depth of the quick run
+	suite := [
+		["start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+			[20, 400, 8902, 197281], 3],
+		["kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -",
+			[48, 2039, 97862], 2],
+		["endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -",
+			[14, 191, 2812, 43238], 3],
+		["promotion", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -",
+			[6, 264, 9467], 2],
+		["tactical", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -",
+			[44, 1486, 62379], 2],
+		["middlegame", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - -",
+			[46, 2079, 89890], 2]
+	];
+
+	wrong := 0;
+	every row := !suite do {
+		st := loadfen (row [2]);
+		depth := if args [1] == "full" then *row [3] else row [4];
+		every d := 1 to depth do {
+			n := perft (st [1], st [2], st [3], st [4], d);
+			writes (left (row [1], 11), "depth ", d, ": ", right (n, 9));
+			if n = row [3] [d] then
+				write ("  ok")
+			else {
+				write ("  WRONG, expected ", row [3] [d]);
+				wrong +:= 1;
+			};
+		};
+	};
+
+	write ();
+	write (if wrong = 0 then "all counts match" else wrong || " wrong counts",
+		", ", (&time - started) / 1000.0, " seconds of CPU time");
+	if wrong > 0 then exit (1);
+end

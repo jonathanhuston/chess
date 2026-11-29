@@ -1,0 +1,168 @@
+# Rule tests for engine.icn: castling, en passant, captures, promotion entry.
+#
+# Run with tests/run.sh, which supplies the move that the last test reads
+# from standard input. Each line of output is PASS or FAIL and a description;
+# the exit status is 1 if anything failed.
+
+link engine
+
+global passcount, failcount
+
+
+procedure sq (s);
+	return position (ord (s [1]) - ord ("a") + 1, numeric (s [2]));
+end
+
+
+procedure fresh ();
+	local pieces, board, flags;
+
+	pieces := list (6);
+	initializepieces (pieces);
+	board := list (8);
+	initializeboard (board, pieces);
+	flags := flagrecord ();
+	initializeflags (flags);
+	return [board, pieces, flags];
+end
+
+
+# Plays a list of moves from the starting position, White first, and returns
+# [board, pieces, flags]. Every move must be legal, and moves are generated
+# before each one, as the game loop does.
+procedure play (movestr);
+	local st, color, m;
+
+	st := fresh ();
+	color := white;
+	movestr ? while tab (upto (&letters)) do {
+		m := tab (many (&letters ++ &digits));
+		nomoves (st [1], st [2], st [3], color);
+		if not islegalmove (st [1], st [2], st [3], color, sq (m [1:3]), sq (m [3:5])) then
+			stop ("TEST ERROR: ", m, " is not legal in ", movestr);
+		movepiece (st [1], st [2], st [3], color, sq (m [1:3]), sq (m [3:5]));
+		color := othercolor (color);
+	};
+	return st;
+end
+
+
+procedure cango (st, color, src, dst);
+	return islegalmove (st [1], st [2], st [3], color, sq (src), sq (dst));
+end
+
+
+# What stands on a square: color * 10 + piece, or 0 if empty.
+procedure at (st, s);
+	local c;
+
+	c := st [1] [sq (s).file] [sq (s).rank];
+	return c.squarecolor * 10 + c.squarepiece;
+end
+
+
+# The condition is a co-expression, so that a failing condition is a failed
+# test and not a call that never happens: check ("name", create x = 1).
+procedure check (name, condition);
+	if @condition then {
+		passcount +:= 1;
+		write ("PASS  ", name);
+	} else {
+		failcount +:= 1;
+		write ("FAIL  ", name);
+	};
+	return;
+end
+
+
+procedure main ();
+	local st, before, bothclear, m;
+
+	initializeconstants ();
+	passcount := failcount := 0;
+
+	# --- generating moves must not disturb the position ---
+
+	st := play ("e2e4 a7a6 e4e5 h7h6 g1f3 g7g6 f1c4 d7d5");
+	before := st [3].draw;
+	nomoves (st [1], st [2], st [3], white);
+	check ("en passant still offered after move generation with castling path open",
+		create cango (st, white, "e5", "d6"));
+	check ("move generation leaves the 50-move counter alone",
+		create st [3].draw = before);
+	movepiece (st [1], st [2], st [3], white, sq ("e5"), sq ("d6"));
+	check ("en passant capture removes the passed pawn",
+		create (at (st, "d5") = 0 & at (st, "d6") = white * 10 + pawn &
+			*st [2] [pawn] [black] = 7));
+
+	# --- castling ---
+
+	bothclear := "e2e4 e7e5 g1f3 g8f6 f1c4 f8c5 d2d3 d7d6 b1c3 b8c6 c1e3 c8e6 d1d2 d8d7";
+	st := play (bothclear);
+	check ("kingside castling offered when both paths are clear",
+		create cango (st, white, "e1", "g1"));
+	check ("queenside castling offered when both paths are clear",
+		create cango (st, white, "e1", "c1"));
+	movepiece (st [1], st [2], st [3], white, sq ("e1"), sq ("c1"));
+	check ("queenside castling moves the rook to d1",
+		create (at (st, "c1") = white * 10 + king & at (st, "d1") = white * 10 + rook &
+			at (st, "a1") = 0));
+	st := play (bothclear);
+	movepiece (st [1], st [2], st [3], white, sq ("e1"), sq ("g1"));
+	check ("kingside castling moves the rook to f1",
+		create (at (st, "g1") = white * 10 + king & at (st, "f1") = white * 10 + rook &
+			at (st, "h1") = 0));
+
+	st := play ("g2g3 b7b6 f1g2 c8a6 g1f3 h7h6 e2e4 h6h5");
+	check ("no castling through an attacked square",
+		create not cango (st, white, "e1", "g1"));
+
+	# --- the piece that moves decides the flags, not the piece it takes ---
+
+	st := play ("h2h4 g7g5 h4g5 h7h6 h1h6");
+	check ("rook capturing from h1 gives up kingside castling only",
+		create st [3].cancastle [white] = a);
+
+	st := play ("g1f3 d7d5 e2e3 c8g4 f1e2 g4f3 g2g3 f3e2 e1e2 a7a6");
+	check ("king capturing gives up all castling rights",
+		create st [3].cancastle [white] = 0);
+	check ("king on e2 cannot jump to g1",
+		create not cango (st, white, "e2", "g1"));
+
+	st := play ("e2e4 d7d5 g1f3 d5d4 c2c3 e7e5 f3e5");
+	check ("knight capturing a pawn two ranks away sets no en passant square",
+		create st [3].enpassant.file = empty);
+	check ("pawn cannot capture en passant onto a square no pawn passed",
+		create not cango (st, black, "d4", "e3"));
+
+	st := play ("g2g4 b7b6 g4g5 c8b7 a2a3 b7h1");
+	check ("a capture by a piece resets the 50-move counter to 0",
+		create st [3].draw = 0);
+	check ("losing the h1 rook to a capture gives up kingside castling",
+		create st [3].cancastle [white] = a);
+
+	# --- promotion entry ---
+
+	st := fresh ();
+	check ("promotion letter must be Q, R, N or B",
+		create not isvalidentry (st [1], "e7e8X"));
+	every m := "e7e8Q" | "e7e8R" | "e7e8N" | "e7e8B" do
+		check (m || " is a valid entry",
+			create isvalidentry (st [1], m));
+	check ("Black may name a promotion piece on rank 1",
+		create isvalidentry (st [1], "e2e1N"));
+	check ("promotion letter refused away from the back ranks",
+		create not isvalidentry (st [1], "e2e4Q"));
+
+	# Black's move is read from standard input: tests/run.sh sends g2h1N.
+	st := play ("g1f3 h7h5 f3g1 h5h4 g1f3 h4h3 f3g1 h3g2 g1f3");
+	gethumanmove (st [1], st [2], st [3], black);
+	write ();
+	check ("Black underpromotes to a knight by typing g2h1N",
+		create (at (st, "h1") = black * 10 + knight & *st [2] [knight] [black] = 3 &
+			*st [2] [pawn] [black] = 7));
+
+	write ();
+	write (passcount, " passed, ", failcount, " failed");
+	if failcount > 0 then exit (1);
+end

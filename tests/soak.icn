@@ -1,0 +1,84 @@
+# Soak test: plays random legal moves and checks after every move that the
+# board array and the piece sets describe the same position, with one king
+# a side. It catches a move that updates one and not the other.
+#
+#	gcon run tests/soak.icn		10 games
+#	gcon run tests/soak.icn 40	40 games (a few minutes)
+#
+# The games are the same on every run. The exit status is 1 on a mismatch.
+
+link engine
+
+
+procedure consistent (board, pieces);
+	local x, y, n, color, piece, s;
+
+	n := 0;
+	every x := 1 to 8 & y := 1 to 8 do
+		if (board [x] [y]).squarecolor ~= empty then n +:= 1;
+
+	every color := white to black & piece := king to pawn do
+		every s := !pieces [piece] [color] do {
+			n -:= 1;
+			if (board [s.file] [s.rank]).squarecolor ~= color |
+				(board [s.file] [s.rank]).squarepiece ~= piece then fail;
+		};
+
+	if n ~= 0 then fail;
+	if *pieces [king] [white] ~= 1 | *pieces [king] [black] ~= 1 then fail;
+	return;
+end
+
+
+procedure main (args);
+	local games, game, pieces, board, flags, color, plies, total, castlings, enpassants;
+	local movelist, moves, p, s, m, move, origin, dest;
+
+	initializeconstants ();
+	&random := 20261129;
+	games := integer (args [1]) | 10;
+	total := castlings := enpassants := 0;
+
+	every game := 1 to games do {
+		pieces := list (6);
+		initializepieces (pieces);
+		board := list (8);
+		initializeboard (board, pieces);
+		flags := flagrecord ();
+		initializeflags (flags);
+		color := white;
+		plies := 0;
+
+		until nomoves (board, pieces, flags, color) | isdraw (flags) | plies >= 200 do {
+			movelist := [];
+			every p := king to pawn & s := !sort (pieces [p] [color]) do {
+				moves := set ();
+				generatemoves (board, pieces, flags, color, s, moves, king);
+				every m := !moves do put (movelist, [s, m]);
+			};
+			move := ?movelist;
+			origin := move [1];
+			dest := move [2];
+
+			if (board [origin.file] [origin.rank]).squarepiece = king &
+				abs (dest.file - origin.file) = 2 then castlings +:= 1;
+			if (board [origin.file] [origin.rank]).squarepiece = pawn &
+				samesquare (dest, flags.enpassant) then enpassants +:= 1;
+
+			movepiece (board, pieces, flags, color,
+				position (origin.file, origin.rank), position (dest.file, dest.rank));
+
+			if not consistent (board, pieces) then {
+				displayboard (board);
+				write ("MISMATCH between board and piece sets: game ", game, ", ply ", plies + 1);
+				exit (1);
+			};
+			color := othercolor (color);
+			plies +:= 1;
+			total +:= 1;
+		};
+	};
+
+	write (games, " games, ", total, " moves, ", castlings, " castlings, ",
+		enpassants, " en passant captures: board and piece sets always agreed");
+end

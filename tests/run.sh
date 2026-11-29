@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs the rule tests, then perft on six reference positions.
+# Needs gcon on the PATH; can be started from any directory.
+#
+#	tests/run.sh		quick (about 10 seconds)
+#	tests/run.sh full	deeper perft (minutes)
+#
+# The exit status is 0 only if everything passed.
+
+cd "$(dirname "$0")/.." || exit 2
+
+status=0
+printf 'g2h1N\ndraw\n' | gcon run tests/rules_test.icn || status=1
+echo
+gcon run tests/perft.icn "$@" || status=1
+exit $status

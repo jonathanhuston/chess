@@ -8,14 +8,30 @@ A CLI chess engine written in the Icon programming language. The engine supports
 
 ## Build and Run
 
-Requires the Icon compiler (`icont`). To compile with a specific brain module:
+Built with Gcon (`gcon`), an Icon 9.5 implementation; `gcon help` and `gcon doc -text <page>` give its documentation. `gcon build` follows the `link` declaration in the source, so the brain module is not named on the command line:
 
 ```bash
-icont -o chess chess.icn brain.icn
-icont -o chess chess.icn brainless.icn
+gcon build chess.icn        # links brain.icn, writes ./chess
+gcon build chessless.icn    # links brainless.icn, writes ./chessless
 ```
 
-The `link brain` statement in chess.icn determines which brain module is linked. The file linked must match one of the brain modules (brain.icn or brainless.icn).
+`gcon vet chess.icn` reports likely mistakes, and `gcon run file.icn [args]` runs a program without building it. The sources also build with the older `icont` (`icont -o chess chess.icn engine.icn brain.icn`), which runs about half as fast.
+
+chess.icn and chessless.icn are a few lines each: they link engine.icn and one brain module, and their `main` calls `runchess`. Rebuild both after changing engine.icn.
+
+## Tests
+
+```bash
+tests/run.sh         # rule tests + quick perft, about 10 seconds
+tests/run.sh full    # the same with deeper perft, minutes
+gcon run tests/soak.icn [games]    # random games, checks board and piece sets agree
+```
+
+- **tests/rules_test.icn** — castling, en passant, capture and promotion-entry rules, one PASS/FAIL line each. Run it through `tests/run.sh`: its last test reads a move from standard input.
+- **tests/perft.icn** — counts legal move sequences from six reference positions and compares them with published figures; also prints CPU time, so it doubles as a move-generation benchmark. `gcon run tests/perft.icn "FEN" depth` counts any position.
+- **tests/soak.icn** — plays random legal games and stops if the board array and the piece sets ever disagree.
+
+Run `tests/run.sh` after any change to engine.icn. Link commands are resolved from the current directory, so run the tests from the repository root (the script does this itself).
 
 Run modes:
 - `./chess` — human plays white vs. computer
@@ -26,7 +42,7 @@ Human moves are entered as coordinate pairs (e.g., `e2e4`). Pawn promotion appen
 
 ## Architecture
 
-**chess.icn** — Core engine containing all game logic:
+**engine.icn** — Core engine containing all game logic, the human-move prompt and the game loops (`runchess` is the entry point; the file declares no `main`, so that it can be linked):
 - Board representation: 8x8 array of `squarecontent(squarecolor, squarepiece)` records
 - Piece tracking: `pieces` is a list of 6 piece types, each containing sets of `position(file, rank)` for white and black
 - Game state flags: `flagrecord(cancastle, enpassant, draw, promotion, origin, dest, counter)` — castling rights use a bitmask where `a=1`, `h=8`, `a+h=9`
@@ -35,9 +51,9 @@ Human moves are entered as coordinate pairs (e.g., `e2e4`). Pawn promotion appen
 
 **brain.icn** — AI module using negamax search with alpha-beta pruning at depth 4. Evaluation combines material values (standard centipawn: P=100, N=320, B=330, R=500, Q=900, K=20000) with Michniewski-style piece-square tables for positional knowledge. Move ordering uses MVV-LVA for captures and promotion bonuses. Key procedures: `getcomputermove` (root search), `negamax` (recursive search), `evaluate` (material + PST), `generatemovelist`, `ordermoves`, `allocboard`.
 
-**brainless.icn** — Minimal AI module: same random move strategy as brain.icn but without the brain/learning scaffolding.
+**brainless.icn** — Minimal AI module: plays a random legal move.
 
-**chessless.icn** — Variant of chess.icn that links `brainless` instead of `brain`.
+**chess.icn** / **chessless.icn** — The two programs: `link engine`, then `link brain` or `link brainless`, and a `main` that calls `runchess`.
 
 ## Key Conventions
 

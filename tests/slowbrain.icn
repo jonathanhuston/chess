@@ -1,0 +1,35 @@
+# The chess program with a stand-in brain that computes for three seconds and
+# then plays the first legal move it finds. tests/render_test.py runs it to check
+# what is on the screen while the computer is thinking, whatever the speed of
+# the real brain.
+
+link engine
+
+
+procedure getcomputermove (board, pieces, flags, color);
+	local piece, origin, moves, dest, started;
+
+	# Computes for three seconds, reporting in as a search does. Not
+	# delay (3000): waiting that way writes out pending output, which a
+	# search does not.
+	started := &time;
+	until &time - started >= 3000 do {
+		every 1 to 10000;
+		thinking ();
+	};
+
+	every piece := king to pawn & origin := !sort (pieces [piece] [color]) do {
+		moves := set ();
+		generatemoves (board, pieces, flags, color, origin, moves, king);
+		if dest := !moves then break;
+	};
+
+	movepiece (board, pieces, flags, color, origin, dest);
+	copysquare (origin, flags.origin);
+	copysquare (dest, flags.dest);
+end
+
+
+procedure main (args);
+	runchess (args);
+end

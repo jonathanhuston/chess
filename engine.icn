@@ -6,6 +6,8 @@ global king, queen, rook, knight, bishop, pawn
 
 global human, computer
 
+global thinkstart, thinkdots
+
 record position (file, rank)
 
 record squarecontent (squarecolor, squarepiece)
@@ -552,6 +554,30 @@ procedure gethumanmove (board, pieces, flags, color);
 end
 
 
+# The thinking indicator. A brain calls thinking () often while it searches;
+# a dot is written for each second of processor time since startthinking ().
+procedure startthinking ();
+	flush (&output);
+	thinkstart := &time;
+	thinkdots := 0;
+end
+
+
+procedure thinking ();
+	if &time - \thinkstart >= 1000 * (thinkdots + 1) then {
+		writes (".");
+		flush (&output);
+		thinkdots +:= 1;
+	};
+end
+
+
+procedure stopthinking ();
+	if thinkdots > 0 then writes (" ");
+	thinkstart := &null;
+end
+
+
 procedure traincomputer (games);
 local pieces, board, flags;
 local gamecounter, color;
@@ -579,7 +605,9 @@ local gamecounter, color;
 			} else
 				writes (" ");
 
+			startthinking ();
 			getcomputermove (board, pieces, flags, color);
+			stopthinking ();
 			displaymove (flags.origin, flags.dest);
 
 			if color = black then {
@@ -631,7 +659,9 @@ local playercolor, player;
 				displaymove (flags.origin, flags.dest);
 				writes (" ");
 			};
+			startthinking ();
 			getcomputermove (board, pieces, flags, playercolor [computer]);
+			stopthinking ();
 			displaymove (flags.origin, flags.dest);
 			write ();
 		};

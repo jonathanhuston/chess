@@ -22,7 +22,7 @@ chess.icn and chessless.icn are a few lines each: they link engine.icn and one b
 ## Tests
 
 ```bash
-tests/run.sh         # rule tests + quick perft, about 10 seconds
+tests/run.sh         # rule tests, render test, quick perft: about 20 seconds
 tests/run.sh full    # the same with deeper perft, minutes
 gcon run tests/soak.icn [games]    # random games, checks board and piece sets agree
 ```
@@ -30,6 +30,11 @@ gcon run tests/soak.icn [games]    # random games, checks board and piece sets a
 - **tests/rules_test.icn** — castling, en passant, capture and promotion-entry rules, one PASS/FAIL line each. Run it through `tests/run.sh`: its last test reads a move from standard input.
 - **tests/perft.icn** — counts legal move sequences from six reference positions and compares them with published figures; also prints CPU time, so it doubles as a move-generation benchmark. `gcon run tests/perft.icn "FEN" depth` counts any position.
 - **tests/soak.icn** — plays random legal games and stops if the board array and the piece sets ever disagree.
+- **tests/render_test.py** — runs tests/slowbrain.icn (the program with a brain that computes for three seconds) on a pseudo-terminal and checks that the board and move line are on screen before the computer starts thinking, and that a dot is added each second until the reply. Needs python3.
+
+Gcon holds terminal output until the program next reads input or exits, so anything that must be visible during a long computation needs `flush (&output)` first; engine.icn does this in `startthinking` before each `getcomputermove`.
+
+**Thinking indicator.** The game loops wrap `getcomputermove` in `startthinking ()` / `stopthinking ()`, and a brain calls `thinking ()` often while it searches (brain.icn does so at every `negamax` node). `thinking` writes a dot for each second of processor time, so a move line reads `1. e2e4 ...... b8c6`; a move found in under a second shows no dots. Any new search loop must keep calling `thinking ()`, or the dots stop.
 
 Run `tests/run.sh` after any change to engine.icn. Link commands are resolved from the current directory, so run the tests from the repository root (the script does this itself).
 

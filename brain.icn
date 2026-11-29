@@ -181,6 +181,8 @@ end
 procedure negamax (board, pieces, flags, color, depth, alpha, beta);
 	local movelist, best, move, origin, dest, state, score;
 
+	thinking ();
+
 	if depth = 0 then
 		return evaluate (board, pieces, flags, color);
 

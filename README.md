@@ -117,7 +117,7 @@ gcon build chessless.icn
 | `tools/makeimages.sh` | makes `images/` from full-size artwork (needs macOS `sips`) |
 | `tests/` | the tests |
 
-The piece artwork comes from a Swift chess program by the same author. Gcon cannot scale an image, so the pieces are stored at the sizes they are drawn.
+Gcon cannot scale an image, so the pieces are stored at the sizes they are drawn.
 
 `CLAUDE.md` describes the internals in more detail.
 
@@ -137,3 +137,15 @@ This takes about 30 seconds and needs `python3` as well as Gcon. It runs:
 - **a terminal test** that the board is shown before the computer starts to think.
 
 `gcon run tests/soak.icn 200` plays 200 random games and checks the engine's bookkeeping after every move.
+
+## History and credits
+
+The original version of this project was written in 2005 by Jonathan Huston. It had no brain and no window: it knew the rules, moved at random, and was played in the terminal. It was updated in 2026 to include both, using Claude. The update also drew on [Diamond Chess](https://apps.apple.com/app/id1566324182), a version of the game written in Swift by Jonathan Huston.
+
+The pieces were designed by Ella Huston for Diamond Chess, in 2021.
+
+## Licence
+
+The code is released under the [MIT licence](LICENSE).
+
+The piece artwork in `images/`, and `screenshot.png`, which shows it, are not covered by that licence: they are copyright 2021 Ella Huston, all rights reserved.

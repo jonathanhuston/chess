@@ -15,7 +15,9 @@ gcon build chess.icn        # links brain.icn, writes ./chess
 gcon build chessless.icn    # links brainless.icn, writes ./chessless
 ```
 
-`gcon vet chess.icn` reports likely mistakes, and `gcon run file.icn [args]` runs a program without building it. The graphical interface needs Gcon (PNG images, its Cocoa display server); the old `icont` build is no longer kept working.
+`gcon run file.icn [args]` runs a program without building it. (`gcon vet` checked `.icn` files up to Gcon 0.6; from 0.11 it only checks Gcon's own `.gcn` dialect, so it no longer applies to these sources.)
+
+A built program only runs on the Gcon version that built it: after upgrading Gcon, `./chess` stops with "program built by an older Gcon ... rebuild it". Rebuild both programs, and copy `chess` again to anywhere it is installed (it needs `images/` beside it for `-g`). The graphical interface needs Gcon (PNG images, its Cocoa display server); the old `icont` build is no longer kept working.
 
 chess.icn and chessless.icn are a few lines each: they link engine.icn, one brain module and gui.icn, and their `main` calls `runchess`. Rebuild both after changing engine.icn or gui.icn.
 
